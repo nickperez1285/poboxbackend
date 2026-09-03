@@ -298,6 +298,48 @@ const validateVendorRegistration = (req, res, next) => {
   next();
 };
 
+router.get(
+  "/partner-auth-status",
+  requireAuth,
+  loadAuthContext,
+  async (req, res) => {
+    try {
+      const db = getDb();
+      const uid = req.auth.uid;
+      const email = String(req.auth.email || "").trim();
+
+      const ownDoc = await db.collection("partners").doc(uid).get();
+      if (ownDoc.exists) {
+        return res.json({
+          hasPartnerAccount: true,
+          approved: ownDoc.data().approved === true,
+        });
+      }
+
+      if (email) {
+        const byEmail = await db
+          .collection("partners")
+          .where("email", "==", email)
+          .limit(1)
+          .get();
+        if (!byEmail.empty && byEmail.docs[0].id !== uid) {
+          return res.json({
+            hasPartnerAccount: false,
+            registeredWithDifferentAuth: true,
+          });
+        }
+      }
+
+      return res.json({
+        hasPartnerAccount: false,
+        registeredWithDifferentAuth: false,
+      });
+    } catch (error) {
+      return res.status(500).json({ message: error.message });
+    }
+  },
+);
+
 router.post(
   "/vendor-registration",
   requireAuth,
