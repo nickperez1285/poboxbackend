@@ -1,4 +1,5 @@
 const express = require("express");
+const crypto = require("crypto");
 const { admin, getFirestore } = require("../config/firebaseAdmin");
 const { sendSMS, isSignalWireConfigured } = require("../lib/signalwireSms");
 const {
@@ -76,6 +77,10 @@ const {
   htmlEmail,
   adminInbox,
 } = require("../lib/email");
+const {
+  formatAddress,
+  generateDeliveryReceiptPdf,
+} = require("../lib/deliveryReceipt");
 
 /** Helper to geocode a string address into {lat, lng} using Google Maps API. */
 const geocodeAddress = async (address) => {
@@ -524,7 +529,7 @@ router.post(
           </tr>
           <tr>
             <td style="padding:10px 0;border-bottom:1px solid #f0f0f0;vertical-align:top;font-weight:700;color:#d4af37">2.</td>
-            <td style="padding:10px 0;border-bottom:1px solid #f0f0f0;vertical-align:top"><strong>Verify Your Hours &amp; Info</strong> — Click "Partner Profile" from your dashboard to review your store hours, address, and contact info. Keeping these accurate helps customers find you.</td>
+            <td style="padding:10px 0;border-bottom:1px solid #f0f0f0;vertical-align:top"><strong>Verify Your Hours &amp; Info</strong> — Click "Partner Profile" from your dashboard to review your hours, address, and contact info. Keeping these accurate helps customers find you.</td>
           </tr>
           <tr>
             <td style="padding:10px 0;border-bottom:1px solid #f0f0f0;vertical-align:top;font-weight:700;color:#d4af37">3.</td>
@@ -742,7 +747,7 @@ router.post(
               <h2 style="margin:0 0 16px;color:#121212">Your Package Has Arrived!</h2>
               <p>Hello ${recipient.name || "there"},</p>
               <p>A package has been checked in for you at <strong>${vendorName}</strong>.</p>
-              <p>You can pick it up at your convenience during store hours.</p>
+              <p>You can pick it up at your convenience during open hours.</p>
               <p style="color:#666;font-size:14px">Questions? Just reply to this email and we'll be happy to help.</p>
             `),
             });
@@ -773,7 +778,7 @@ router.post(
           // SMS notifications are paused for now.
           // await sendSMS(
           //   userPhone,
-          //   `📦 Porch P.O. Box: A package has arrived for you at ${vendorName}! Pick it up during store hours.`,
+          //   `📦 Porch P.O. Box: A package has arrived for you at ${vendorName}! Pick it up during open hours.`,
           // );
         }
 
@@ -864,6 +869,15 @@ router.post(
 
     try {
       const db = getDb();
+      let partnerAddress = "";
+      if (partnerId) {
+        const partnerSnap = await db.doc(`partners/${partnerId}`).get();
+        if (partnerSnap.exists) {
+          const addr = partnerAddressFromPartnerDoc(partnerSnap.data());
+          partnerAddress = formatAddress(addr);
+        }
+      }
+
       for (const recipient of recipients) {
         const userRef = db.doc(`users/${recipient.id}`);
         const userSnap = await userRef.get();
@@ -883,33 +897,84 @@ router.post(
         }
 
         const writes = [userRef.set(updates, { merge: true })];
+        const deliveredAt = new Date();
+        const receiptId = crypto.randomUUID().slice(0, 8).toUpperCase();
+        const resolvedPartnerName =
+          partnerName || partnerAddress || "your Porch P.O. Box location";
+        const shouldNotify =
+          recipient.email && userData.notificationsEnabled !== false;
 
-        // Send delivery email to all non-active users on every delivery
-        if (effectiveStatus !== "active" && recipient.email) {
-          const plansUrl = `${process.env.FRONTEND_URL || "https://porchpobox.com"}/plans`;
-          const isFirstDelivery = currentDelivered === 0;
-          writes.push(
-            sendEmail({
-              to: recipient.email,
-              replyTo: adminInbox,
-              subject: isFirstDelivery
-                ? "Welcome to Porch P.O. Box \u2014 Your first delivery is complete!"
-                : `Your package has been picked up at ${partnerName || "your Porch P.O. Box location"}`,
-              html: htmlEmail(`
+        if (shouldNotify) {
+          let receiptAttachment = null;
+          try {
+            const receiptPdf = await generateDeliveryReceiptPdf({
+              customerName: recipient.name || userData.name || "Customer",
+              customerEmail: recipient.email,
+              partnerName: partnerName || "Porch P.O. Box location",
+              partnerAddress,
+              packageCount: recipient.packageCount,
+              deliveredAt,
+              receiptId,
+            });
+            if (receiptPdf) {
+              receiptAttachment = {
+                filename: `porch-delivery-receipt-${receiptId}.pdf`,
+                content: receiptPdf.toString("base64"),
+              };
+            }
+          } catch (receiptErr) {
+            console.error(
+              `[package-delivery] Receipt PDF failed for ${recipient.email}:`,
+              receiptErr.message,
+            );
+          }
+
+          const attachments = receiptAttachment ? [receiptAttachment] : undefined;
+
+          if (effectiveStatus !== "active") {
+            const plansUrl = `${process.env.FRONTEND_URL || "https://porchpobox.com"}/plans`;
+            const isFirstDelivery = currentDelivered === 0;
+            writes.push(
+              sendEmail({
+                to: recipient.email,
+                replyTo: adminInbox,
+                subject: isFirstDelivery
+                  ? "Welcome to Porch P.O. Box \u2014 Your first delivery is complete!"
+                  : `Your package has been picked up at ${resolvedPartnerName}`,
+                html: htmlEmail(`
               <h2 style="margin:0 0 16px;color:#121212">${isFirstDelivery ? "Your First Delivery is Complete!" : "Package Picked Up!"}</h2>
               <p>Hello ${recipient.name || "there"},</p>
               ${
                 isFirstDelivery
                   ? `<p>Your first package has been picked up &mdash; welcome to Porch P.O. Box!</p><p>We hope the experience was convenient. Subscribe to keep receiving packages:</p>`
-                  : `<p>Your package has been picked up at <strong>${partnerName || "your Porch P.O. Box location"}</strong>. Subscribe to keep using the service:</p>`
+                  : `<p>Your package has been picked up at <strong>${esc(resolvedPartnerName)}</strong>. Subscribe to keep using the service:</p>`
               }
+              ${receiptAttachment ? `<p>Your delivery receipt is attached to this email for your records.</p>` : ""}
               <p style="text-align:center;margin:28px 0">
                 <a href="${plansUrl}" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">View Plans</a>
               </p>
               <p style="color:#666;font-size:14px">Questions? Just reply to this email and we'll be happy to help.</p>
             `),
-            }),
-          );
+                attachments,
+              }),
+            );
+          } else {
+            writes.push(
+              sendEmail({
+                to: recipient.email,
+                replyTo: adminInbox,
+                subject: `Package picked up at ${resolvedPartnerName}`,
+                html: htmlEmail(`
+              <h2 style="margin:0 0 16px;color:#121212">Package Picked Up!</h2>
+              <p>Hello ${recipient.name || "there"},</p>
+              <p>Your ${recipient.packageCount === 1 ? "package has" : `${recipient.packageCount} packages have`} been picked up at <strong>${esc(resolvedPartnerName)}</strong>.</p>
+              ${receiptAttachment ? `<p>Your delivery receipt is attached to this email for your records.</p>` : ""}
+              <p style="color:#666;font-size:14px">Questions? Just reply to this email and we'll be happy to help.</p>
+            `),
+                attachments,
+              }),
+            );
+          }
         }
 
         if (partnerId) {

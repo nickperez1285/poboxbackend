@@ -126,7 +126,15 @@ jest.mock("../config/firebaseAdmin", () => {
   };
 });
 
+jest.mock("../lib/deliveryReceipt", () => ({
+  formatAddress: jest.fn(({ streetAddress, city, state, zipCode } = {}) =>
+    [streetAddress, city, state, zipCode].filter(Boolean).join(", "),
+  ),
+  generateDeliveryReceiptPdf: jest.fn(async () => null),
+}));
+
 const { admin } = require("../config/firebaseAdmin");
+const { generateDeliveryReceiptPdf } = require("../lib/deliveryReceipt");
 const notificationRoutes = require("../routes/notificationRoutes");
 
 const buildApp = () => {
@@ -155,6 +163,8 @@ beforeEach(() => {
   mockCollectionDocs.clear();
   process.env.RESEND_API_KEY = "test-key";
   process.env.MAIL_FROM_EMAIL = "noreply@porchpobox.com";
+  generateDeliveryReceiptPdf.mockReset();
+  generateDeliveryReceiptPdf.mockResolvedValue(null);
   global.fetch = jest.fn(() => Promise.resolve({ ok: true, json: async () => ({}) }));
 });
 
@@ -520,8 +530,40 @@ describe("POST /package-delivery", () => {
     expect(body.html).toContain("first package");
   });
 
-  it("does not send welcome email on subsequent deliveries", async () => {
-    mockDocState.set("users/u1", { email: "a@test.com", status: "active", packagesDelivered: 2 });
+  it("sends pickup email to active subscribers", async () => {
+    mockDocState.set("users/u1", { email: "a@test.com", name: "Alice", status: "active", packagesDelivered: 2, notificationsEnabled: true });
+
+    await partnerRequest(buildApp()).post("/api/notifications/package-delivery").send({
+      partnerId: "p1",
+      partnerName: "Shop A",
+      recipients: [{ id: "u1", name: "Alice", email: "a@test.com", packageCount: 1 }],
+    });
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.to).toBe("a@test.com");
+    expect(body.html).toContain("Package Picked Up!");
+  });
+
+  it("attaches delivery receipt PDF when Foxit generation succeeds", async () => {
+    mockDocState.set("users/u1", { email: "a@test.com", name: "Alice", status: "active", packagesDelivered: 2, notificationsEnabled: true });
+    generateDeliveryReceiptPdf.mockResolvedValue(Buffer.from("pdf-content"));
+
+    await partnerRequest(buildApp()).post("/api/notifications/package-delivery").send({
+      partnerId: "p1",
+      partnerName: "Shop A",
+      recipients: [{ id: "u1", name: "Alice", email: "a@test.com", packageCount: 1 }],
+    });
+
+    expect(generateDeliveryReceiptPdf).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.attachments).toHaveLength(1);
+    expect(body.attachments[0].filename).toMatch(/^porch-delivery-receipt-/);
+    expect(body.attachments[0].content).toBe(Buffer.from("pdf-content").toString("base64"));
+  });
+
+  it("skips email when notifications are disabled", async () => {
+    mockDocState.set("users/u1", { email: "a@test.com", status: "active", packagesDelivered: 2, notificationsEnabled: false });
 
     await partnerRequest(buildApp()).post("/api/notifications/package-delivery").send({
       partnerId: "p1",

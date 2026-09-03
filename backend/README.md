@@ -42,6 +42,12 @@ SMS (package check-in alerts) via SignalWire:
 - `SIGNALWIRE_API_TOKEN`
 - `SIGNALWIRE_PHONE_NUMBER` — E.164 sender, e.g. `+15551234567`
 
+Delivery receipt PDFs via Foxit PDF Services (optional — emails still send without these):
+
+- `FOXIT_CLIENT_ID`
+- `FOXIT_CLIENT_SECRET`
+- `FOXIT_API_HOST` — optional, defaults to `https://na1.fusion.foxit.com`
+
 Remove legacy `TWILIO_*` variables from Vercel after deploy.
 
 CORS allows `porchpobox.com`, `www.porchpobox.com`, `*.vercel.app`, localhost, plus `FRONTEND_URL` / `BASE_URL`. Optional comma-separated `CORS_EXTRA_ORIGINS` for additional preview hosts.

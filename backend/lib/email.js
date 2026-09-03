@@ -2,7 +2,7 @@ const resendApiUrl = "https://api.resend.com/emails";
 const adminInbox = "contact@porchpobox.com";
 const frontendUrl = process.env.FRONTEND_URL || "https://porchpobox.com";
 
-const sendEmail = async ({ to, replyTo, subject, html, text }) => {
+const sendEmail = async ({ to, replyTo, subject, html, text, attachments }) => {
   const apiKey = process.env.RESEND_API_KEY;
   const from = process.env.MAIL_FROM_EMAIL || process.env.SMTP_FROM_EMAIL;
 
@@ -19,6 +19,7 @@ const sendEmail = async ({ to, replyTo, subject, html, text }) => {
   if (html) payload.html = html;
   if (text) payload.text = text;
   if (!html && !text) payload.text = "";
+  if (attachments?.length) payload.attachments = attachments;
 
   const response = await fetch(resendApiUrl, {
     method: "POST",
