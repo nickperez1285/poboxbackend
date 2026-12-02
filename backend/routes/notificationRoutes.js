@@ -591,13 +591,14 @@ router.post(
           </tr>
           <tr>
             <td style="padding:10px 0;vertical-align:top;font-weight:700;color:#d4af37">7.</td>
-            <td style="padding:10px 0;vertical-align:top"><strong>View Earnings</strong> — Your Partner Profile includes a "Payout Tracking" section showing your current month earnings and payout history. You earn $10 per active subscriber per month.</td>
+            <td style="padding:10px 0;vertical-align:top"><strong>View Earnings</strong> — Your Partner Profile includes a "Payout Tracking" section showing your current month earnings and payout history. For every customer that selects you as their "Porch PO Box" and pays for a subscription ,you will earn $10 per  subscriber per month.</td>
           </tr>
           <tr>
             <td style="padding:10px 0;vertical-align:top;font-weight:700;color:#d4af37">8.</td>
             <td style="padding:10px 0;vertical-align:top"><strong>Sign Up for Delivery Notices</strong> — To ensure you never miss a package, sign up for free delivery notifications from the major carriers. This way you'll know when to expect deliveries for your customers.
               <br /><br />
-              <a href="https://www.ups.com/us/en/tracking/manage-delivery.page" style="color:#d4af37;font-weight:bold;text-decoration:none">UPS Delivery Manager</a>
+              &nbsp;—&nbsp;
+              <a href="https://www.ups.com/us/en/tracking/manage-delivery.page" style="color:#d4af37;font-weight:bold;text-decoration:none">UPS Delivery Manager</a><br />
               &nbsp;—&nbsp;
               <a href="https://www.fedex.com/en-us/delivery-manager.html" style="color:#d4af37;font-weight:bold;text-decoration:none">FedEx Delivery Manager</a>
             </td>
