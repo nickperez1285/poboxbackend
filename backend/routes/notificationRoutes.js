@@ -1,6 +1,6 @@
 const express = require("express");
 const crypto = require("crypto");
-const { admin, getFirestore } = require("../config/firebaseAdmin");
+const { admin, getAuth, getFirestore } = require("../config/firebaseAdmin");
 const { sendSMS, isSignalWireConfigured } = require("../lib/signalwireSms");
 const {
   requireAuth,
@@ -12,6 +12,41 @@ const {
 
 const router = express.Router();
 const getDb = () => getFirestore();
+
+router.post("/login-account-type", async (req, res) => {
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ message: "A valid email is required." });
+  }
+
+  try {
+    let user;
+    try {
+      user = await getAuth().getUserByEmail(email);
+    } catch (error) {
+      if (error.code === "auth/user-not-found") {
+        return res.json({ accountType: "unknown" });
+      }
+      throw error;
+    }
+
+    const db = getDb();
+    const [partnerDoc, customerDoc] = await Promise.all([
+      db.doc(`partners/${user.uid}`).get(),
+      db.doc(`users/${user.uid}`).get(),
+    ]);
+
+    const accountType = partnerDoc.exists
+      ? "partner"
+      : customerDoc.exists
+        ? "customer"
+        : "unknown";
+    return res.json({ accountType });
+  } catch (error) {
+    console.error("Login account type lookup failed:", error);
+    return res.status(500).json({ message: "Unable to check account type." });
+  }
+});
 
 const esc = (s) => String(s ?? "")
   .replace(/&/g, "&amp;")
@@ -591,7 +626,7 @@ router.post(
           </tr>
           <tr>
             <td style="padding:10px 0;vertical-align:top;font-weight:700;color:#d4af37">7.</td>
-            <td style="padding:10px 0;vertical-align:top"><strong>View Earnings</strong> — Your Partner Profile includes a "Payout Tracking" section showing your current month earnings and payout history. For every customer that selects you as their "Porch PO Box" and pays for a subscription ,you will earn $10 per  subscriber per month.</td>
+            <td style="padding:10px 0;vertical-align:top"><strong>View Earnings</strong> — Your Partner Profile includes a "Payout Tracking" section showing your current month earnings and payout history. For every customer that selects you as their "Porch PO Box" and pays for a subscription ,you will earn $20 per subscriber per month.</td>
           </tr>
           <tr>
             <td style="padding:10px 0;vertical-align:top;font-weight:700;color:#d4af37">8.</td>

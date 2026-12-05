@@ -16,6 +16,19 @@ This repo contains the production backend/API for Porch P.O. Box.
 - Production API base URL: `https://poboxbackend.vercel.app`
 - Frontend repo: `nickperez1285/porchpoboxfrontend`
 
+## Local Development Isolation
+
+Run `npm run emulators` from the frontend repository, then run `npm run
+start:local` from this repository. Local backend startup connects Firebase
+Admin SDK calls to the Auth and Firestore emulators using the
+`demo-porchpobox-dev` project. It loads optional local-only configuration from
+`backend/.env.local`; it does not load `backend/.env` or `.env.live`.
+
+Use sandbox credentials only in `backend/.env.local` for any other external
+services. Do not copy production credentials into local environment files.
+Vercel production deployments are controlled by the GitHub-connected Vercel
+project and its configured production branch.
+
 ## Current Email Flow
 
 Vendor registration email route:

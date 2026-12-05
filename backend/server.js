@@ -1,3 +1,17 @@
+const path = require("path");
+
+if (process.env.NODE_ENV !== "production" && process.env.NODE_ENV !== "test") {
+  process.env.NODE_ENV = "development";
+  require("dotenv").config({
+    path:
+      process.env.DOTENV_CONFIG_PATH ||
+      path.resolve(__dirname, ".env.local"),
+  });
+  process.env.FIREBASE_PROJECT_ID = "demo-porchpobox-dev";
+  process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
+  process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
+}
+
 const express = require("express");
 const checkoutRoutes = require("./routes/checkoutRoutes");
 const customerRoutes = require("./routes/customerRoutes");
@@ -17,9 +31,6 @@ const {
 const renewalRemindersRoute = require("./routes/cron/renewalReminders");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
-if (process.env.NODE_ENV !== "production") {
-  require("dotenv").config();
-}
 
 const app = express();
 

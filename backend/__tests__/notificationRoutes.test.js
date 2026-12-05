@@ -33,6 +33,7 @@ jest.mock("../middleware/firebaseAuth", () => ({
 
 const mockDocState = new Map();
 const mockCollectionDocs = new Map();
+const mockAuthUsers = new Map();
 
 const applyMerge = (existing, updates) => {
   const next = { ...(existing || {}) };
@@ -121,6 +122,15 @@ jest.mock("../config/firebaseAdmin", () => {
     admin,
     getAuth: () => ({
       verifyIdToken: jest.fn(),
+      getUserByEmail: async (email) => {
+        const user = mockAuthUsers.get(email);
+        if (!user) {
+          const error = new Error("User not found");
+          error.code = "auth/user-not-found";
+          throw error;
+        }
+        return user;
+      },
     }),
     getFirestore,
   };
@@ -161,6 +171,7 @@ const adminRequest = (app) => ({
 beforeEach(() => {
   mockDocState.clear();
   mockCollectionDocs.clear();
+  mockAuthUsers.clear();
   process.env.RESEND_API_KEY = "test-key";
   process.env.MAIL_FROM_EMAIL = "noreply@porchpobox.com";
   generateDeliveryReceiptPdf.mockReset();
@@ -171,6 +182,49 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.RESEND_API_KEY;
   delete process.env.MAIL_FROM_EMAIL;
+});
+
+describe("POST /login-account-type", () => {
+  it("returns partner for a known partner profile", async () => {
+    mockAuthUsers.set("partner@test.com", { uid: "partner-1" });
+    mockDocState.set("partners/partner-1", { email: "partner@test.com" });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: " Partner@Test.com " });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ accountType: "partner" });
+  });
+
+  it("returns customer for a known customer profile", async () => {
+    mockAuthUsers.set("customer@test.com", { uid: "customer-1" });
+    mockDocState.set("users/customer-1", { email: "customer@test.com" });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: "customer@test.com" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ accountType: "customer" });
+  });
+
+  it("does not reveal an account type for an unknown email", async () => {
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: "unknown@test.com" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ accountType: "unknown" });
+  });
+
+  it("rejects malformed email input", async () => {
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: "not-an-email" });
+
+    expect(res.status).toBe(400);
+  });
 });
 
 // ─── Package Check-In ────────────────────────────────────────────────────────
