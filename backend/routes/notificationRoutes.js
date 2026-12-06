@@ -12,6 +12,7 @@ const {
 
 const router = express.Router();
 const getDb = () => getFirestore();
+const PREFERRED_LOCATION_LOCK_MS = 30 * 24 * 60 * 60 * 1000;
 
 router.post("/login-account-type", async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
@@ -45,6 +46,90 @@ router.post("/login-account-type", async (req, res) => {
   } catch (error) {
     console.error("Login account type lookup failed:", error);
     return res.status(500).json({ message: "Unable to check account type." });
+  }
+});
+
+router.post("/preferred-location", requireAuth, async (req, res) => {
+  const partnerId = String(req.body?.partnerId || "").trim();
+  if (!partnerId) {
+    return res.status(400).json({ message: "A partner location is required." });
+  }
+
+  try {
+    const db = getDb();
+    const userRef = db.doc(`users/${req.auth.uid}`);
+    const partnerRef = db.doc(`partners/${partnerId}`);
+    let preferredLocation;
+
+    await db.runTransaction(async (transaction) => {
+      const [userSnap, partnerSnap] = await Promise.all([
+        transaction.get(userRef),
+        transaction.get(partnerRef),
+      ]);
+
+      if (!userSnap.exists) {
+        const error = new Error("Customer profile was not found.");
+        error.statusCode = 404;
+        throw error;
+      }
+
+      if (!partnerSnap.exists || partnerSnap.data()?.approved !== true) {
+        const error = new Error("This partner location is unavailable.");
+        error.statusCode = 404;
+        throw error;
+      }
+
+      const userData = userSnap.data();
+      const firstCheckInAt = timestampToDate(userData.firstPackageCheckedInAt);
+      const lockedUntil =
+        timestampToDate(userData.prefLocationLockedUntil) ||
+        (firstCheckInAt
+          ? new Date(firstCheckInAt.getTime() + PREFERRED_LOCATION_LOCK_MS)
+          : null);
+
+      if (lockedUntil && lockedUntil.getTime() > Date.now()) {
+        const error = new Error(
+          "Your preferred location is locked after your first package check-in.",
+        );
+        error.statusCode = 423;
+        error.lockedUntil = lockedUntil.toISOString();
+        throw error;
+      }
+
+      const address = partnerAddressFromPartnerDoc(partnerSnap.data());
+      preferredLocation = {
+        id: partnerId,
+        businessName: address.businessName || "Unknown Partner",
+        streetAddress: address.streetAddress,
+        city: address.city,
+        state: address.state,
+        zipCode: address.zipCode,
+      };
+
+      transaction.set(
+        userRef,
+        {
+          prefLocation: preferredLocation,
+          prefLocationLastChangedAt:
+            admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+    });
+
+    return res.json({ success: true, prefLocation: preferredLocation });
+  } catch (error) {
+    if (error.statusCode === 423) {
+      return res.status(423).json({
+        message: error.message,
+        lockedUntil: error.lockedUntil,
+      });
+    }
+    if (error.statusCode === 404) {
+      return res.status(404).json({ message: error.message });
+    }
+    console.error("Preferred location update failed:", error);
+    return res.status(500).json({ message: "Unable to update preferred location." });
   }
 });
 
@@ -385,6 +470,14 @@ router.post(
     const { businessName, email, phoneNumber, streetAddress, city, state, zipCode } = req.body || {};
 
     try {
+      const customerProfile = await getDb().doc(`users/${req.auth.uid}`).get();
+      if (customerProfile.exists) {
+        return res.status(409).json({
+          message:
+            "This email is already registered as a customer. Use a different email address for a partner account.",
+        });
+      }
+
       await sendEmail({
         to: adminInbox,
         replyTo: email,
@@ -787,22 +880,16 @@ router.post(
           userUpdates.status = currentCheckedIn === 0 ? "trial" : "inactive";
         }
 
-        // Default preferred location to this partner whenever the user has no valid pref saved.
-        // (Previously required packagesCheckedIn === 0, which skipped users with stale counts or legacy data.)
-        if (!userHasPreferredLocation(userData)) {
-          const addr = partnerAddressFromPartnerDoc(partnerData);
-          userUpdates.prefLocation = {
-            id: String(partnerId),
-            businessName: addr.businessName || vendorName || "Unknown Partner",
-            streetAddress: addr.streetAddress,
-            city: addr.city,
-            state: addr.state,
-            zipCode: addr.zipCode,
-          };
-          console.log(
-            `[package-check-in] Set default prefLocation for user ${recipient.id} → partner ${partnerId}`,
-          );
-        }
+        const partnerAddress = partnerAddressFromPartnerDoc(partnerData);
+        const checkedInLocation = {
+          id: String(partnerId),
+          businessName:
+            partnerAddress.businessName || vendorName || "Unknown Partner",
+          streetAddress: partnerAddress.streetAddress,
+          city: partnerAddress.city,
+          state: partnerAddress.state,
+          zipCode: partnerAddress.zipCode,
+        };
 
         // Send email if notifications enabled. Dedup only applies if they've been emailed before — always send on first check-in.
         const lastEmailAt =
@@ -860,8 +947,34 @@ router.post(
           // );
         }
 
+        await db.runTransaction(async (transaction) => {
+          const latestUserSnap = await transaction.get(userRef);
+          const latestUserData = latestUserSnap.exists
+            ? latestUserSnap.data()
+            : {};
+          const hasPriorCheckIn =
+            Boolean(latestUserData.firstPackageCheckedInAt) ||
+            (Number(latestUserData.packagesCheckedIn) || 0) > 0;
+          const transactionUpdates = { ...userUpdates };
+
+          if (!hasPriorCheckIn) {
+            transactionUpdates.prefLocation = checkedInLocation;
+            transactionUpdates.firstPackageCheckedInAt =
+              admin.firestore.FieldValue.serverTimestamp();
+            transactionUpdates.prefLocationLockedUntil =
+              admin.firestore.Timestamp.fromMillis(
+                now + PREFERRED_LOCATION_LOCK_MS,
+              );
+            transactionUpdates.prefLocationLastChangedAt =
+              admin.firestore.FieldValue.serverTimestamp();
+          } else if (!userHasPreferredLocation(latestUserData)) {
+            transactionUpdates.prefLocation = checkedInLocation;
+          }
+
+          transaction.set(userRef, transactionUpdates, { merge: true });
+        });
+
         await Promise.all([
-          userRef.set(userUpdates, { merge: true }),
           partnerPackageRef.set(
             {
               count: currentCount + recipient.packageCount,

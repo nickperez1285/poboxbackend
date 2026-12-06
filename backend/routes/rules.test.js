@@ -18,7 +18,7 @@ describeWithFirestoreEmulator("Firestore Security Rules", () => {
       projectId: "porchpobox-test",
       firestore: {
         rules: fs.readFileSync(
-          path.join(__dirname, "../../../firestore.rules"),
+          path.join(__dirname, "../../../../firestore.rules"),
           "utf8",
         ),
       },
@@ -37,11 +37,83 @@ describeWithFirestoreEmulator("Firestore Security Rules", () => {
     const aliceDb = testEnv.authenticatedContext("alice").firestore();
     const aliceProfile = aliceDb.collection("users").doc("alice");
 
-    await testEnv.withSecurityRulesDisabled((db) => {
-      return db.collection("users").doc("alice").set({ name: "Alice" });
+    await testEnv.withSecurityRulesDisabled((context) => {
+      return context.firestore().collection("users").doc("alice").set({ name: "Alice" });
     });
 
     await assertSucceeds(aliceProfile.get()); // Should work because uid matches
+  });
+
+  test("Users cannot directly change their preferred location or lock fields", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore();
+    const aliceProfile = aliceDb.collection("users").doc("alice");
+
+    await testEnv.withSecurityRulesDisabled((context) =>
+      context.firestore().collection("users").doc("alice").set({
+        name: "Alice",
+        prefLocation: { id: "partner-1" },
+      }),
+    );
+
+    await assertFails(
+      aliceProfile.update({ prefLocation: { id: "partner-2" } }),
+    );
+    await assertFails(
+      aliceProfile.update({
+        prefLocationLockedUntil: new Date(Date.now() + 86400000),
+      }),
+    );
+  });
+
+  test("New users cannot self-assign first-check-in lock metadata", async () => {
+    const newUserDb = testEnv.authenticatedContext("new-user").firestore();
+
+    await assertFails(
+      newUserDb.collection("users").doc("new-user").set({
+        status: "trial",
+        packagesCheckedIn: 0,
+        prefLocation: { id: "partner-1" },
+      }),
+    );
+    await assertFails(
+      newUserDb.collection("users").doc("new-user").set({
+        status: "trial",
+        packagesCheckedIn: 0,
+        firstPackageCheckedInAt: new Date(),
+        prefLocationLockedUntil: new Date(),
+      }),
+    );
+  });
+
+  test("Customer profiles cannot be created for an existing partner account", async () => {
+    const userDb = testEnv.authenticatedContext("same-account").firestore();
+    await testEnv.withSecurityRulesDisabled((context) =>
+      context.firestore().collection("partners").doc("same-account").set({
+        approved: false,
+      }),
+    );
+
+    await assertFails(
+      userDb.collection("users").doc("same-account").set({
+        status: "trial",
+        packagesCheckedIn: 0,
+      }),
+    );
+  });
+
+  test("Partner profiles cannot be created for an existing customer account", async () => {
+    const partnerDb = testEnv.authenticatedContext("same-account").firestore();
+    await testEnv.withSecurityRulesDisabled((context) =>
+      context.firestore().collection("users").doc("same-account").set({
+        name: "Customer",
+      }),
+    );
+
+    await assertFails(
+      partnerDb.collection("partners").doc("same-account").set({
+        approved: false,
+      }),
+    );
   });
 
   test("isAdmin() doesn't crash when user doc doesn't exist (Registration check)", async () => {
@@ -61,8 +133,9 @@ describeWithFirestoreEmulator("Firestore Security Rules", () => {
   });
 
   test("Partners can GET a user profile if they are the preferred location", async () => {
-    await testEnv.withSecurityRulesDisabled(async (db) => {
-      await db
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context
+        .firestore()
         .collection("users")
         .doc("alice")
         .set({

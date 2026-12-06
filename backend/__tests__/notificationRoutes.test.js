@@ -59,13 +59,18 @@ jest.mock("../config/firebaseAdmin", () => {
         serverTimestamp: jest.fn(() => ({ __serverTimestamp: true }))
       },
       Timestamp: {
-        fromDate: jest.fn((d) => ({ toDate: () => d, toMillis: () => d.getTime() }))
+        fromDate: jest.fn((d) => ({ toDate: () => d, toMillis: () => d.getTime() })),
+        fromMillis: jest.fn((millis) => ({
+          toDate: () => new Date(millis),
+          toMillis: () => millis,
+        })),
       }
     }
   };
 
   const getFirestore = () => ({
     doc: (path) => ({
+      path,
       async get() {
         const data = mockDocState.get(path);
         return { exists: data !== undefined, data: () => data };
@@ -88,6 +93,22 @@ jest.mock("../config/firebaseAdmin", () => {
         };
       }
     }),
+    async runTransaction(callback) {
+      const writes = [];
+      const result = await callback({
+        get: (ref) => ref.get(),
+        set: (ref, payload, options = {}) =>
+          writes.push({ ref, payload, options }),
+      });
+
+      writes.forEach(({ ref, payload, options }) => {
+        const current = mockDocState.get(ref.path);
+        const next = options.merge ? applyMerge(current, payload) : payload;
+        mockDocState.set(ref.path, next);
+      });
+
+      return result;
+    },
     collection: (path) => ({
       async add(payload) {
         const existing = mockCollectionDocs.get(path) || [];
@@ -159,6 +180,11 @@ const partnerRequest = (app) => ({
     request(app).post(url).set("x-test-uid", "p1").set("x-test-email", "a@test.com"),
 });
 
+const customerRequest = (app) => ({
+  post: (url) =>
+    request(app).post(url).set("x-test-uid", "u1").set("x-test-email", "a@test.com"),
+});
+
 const adminRequest = (app) => ({
   post: (url) =>
     request(app)
@@ -227,6 +253,72 @@ describe("POST /login-account-type", () => {
   });
 });
 
+describe("POST /preferred-location", () => {
+  it("allows repeated location changes before the first package check-in", async () => {
+    mockDocState.set("users/u1", { packagesCheckedIn: 0 });
+    mockDocState.set("partners/p2", {
+      approved: true,
+      businessName: "Oak Ave Post",
+      streetAddress: "456 Oak Ave",
+      city: "Beaverton",
+      state: "OR",
+      zipCode: "97005",
+    });
+    mockDocState.set("partners/p1", {
+      approved: true,
+      businessName: "Main Street Shop",
+    });
+
+    const res = await customerRequest(buildApp())
+      .post("/api/notifications/preferred-location")
+      .send({ partnerId: "p2" });
+    const secondRes = await customerRequest(buildApp())
+      .post("/api/notifications/preferred-location")
+      .send({ partnerId: "p1" });
+
+    expect(res.status).toBe(200);
+    expect(secondRes.status).toBe(200);
+    expect(mockDocState.get("users/u1").prefLocation.id).toBe("p1");
+    expect(mockDocState.get("users/u1").prefLocation.businessName).toBe("Main Street Shop");
+    expect(mockDocState.get("users/u1").prefLocationLockedUntil).toBeUndefined();
+  });
+
+  it("rejects location changes during the first-check-in lock", async () => {
+    const lockedUntil = Date.now() + 10 * 24 * 60 * 60 * 1000;
+    const existing = { id: "p1", businessName: "Main Street Shop" };
+    mockDocState.set("users/u1", {
+      packagesCheckedIn: 1,
+      prefLocation: existing,
+      prefLocationLockedUntil: admin.firestore.Timestamp.fromMillis(lockedUntil),
+    });
+    mockDocState.set("partners/p2", { approved: true, businessName: "Oak Ave Post" });
+
+    const res = await customerRequest(buildApp())
+      .post("/api/notifications/preferred-location")
+      .send({ partnerId: "p2" });
+
+    expect(res.status).toBe(423);
+    expect(res.body.lockedUntil).toBe(new Date(lockedUntil).toISOString());
+    expect(mockDocState.get("users/u1").prefLocation).toEqual(existing);
+  });
+
+  it("allows location changes after the first-check-in lock expires", async () => {
+    mockDocState.set("users/u1", {
+      packagesCheckedIn: 1,
+      prefLocation: { id: "p1", businessName: "Main Street Shop" },
+      prefLocationLockedUntil: admin.firestore.Timestamp.fromMillis(Date.now() - 1),
+    });
+    mockDocState.set("partners/p2", { approved: true, businessName: "Oak Ave Post" });
+
+    const res = await customerRequest(buildApp())
+      .post("/api/notifications/preferred-location")
+      .send({ partnerId: "p2" });
+
+    expect(res.status).toBe(200);
+    expect(mockDocState.get("users/u1").prefLocation.id).toBe("p2");
+  });
+});
+
 // ─── Package Check-In ────────────────────────────────────────────────────────
 
 describe("POST /package-check-in", () => {
@@ -258,6 +350,8 @@ describe("POST /package-check-in", () => {
       state: "",
       zipCode: ""
     });
+    expect(mockDocState.get("users/u1").firstPackageCheckedInAt.__serverTimestamp).toBe(true);
+    expect(mockDocState.get("users/u1").prefLocationLockedUntil.toMillis()).toBeGreaterThan(Date.now());
   });
 
   it("sets prefLocation from partner document on first check-in when partner has address fields", async () => {
@@ -287,7 +381,7 @@ describe("POST /package-check-in", () => {
     });
   });
 
-  it("does not overwrite prefLocation when user already has a preferred partner", async () => {
+  it("sets the first check-in partner as preferred even when the customer chose another location", async () => {
     const existing = {
       id: "p-other",
       businessName: "Other Shop",
@@ -311,7 +405,15 @@ describe("POST /package-check-in", () => {
       recipients: [{ id: "u1", name: "Alice", email: "a@test.com", packageCount: 1 }]
     });
 
-    expect(mockDocState.get("users/u1").prefLocation).toEqual(existing);
+    expect(mockDocState.get("users/u1").prefLocation).toEqual({
+      id: "p1",
+      businessName: "This Partner",
+      streetAddress: "",
+      city: "",
+      state: "",
+      zipCode: ""
+    });
+    expect(mockDocState.get("users/u1").prefLocationLockedUntil.toMillis()).toBeGreaterThan(Date.now());
   });
 
   it("sets prefLocation on first check-in when prefLocation has no partner id", async () => {
@@ -690,6 +792,29 @@ describe("POST /vendor-registration", () => {
       businessName: "Shop A"
     });
     expect(res.status).toBe(400);
+  });
+
+  it("rejects partner registration when the authenticated account is already a customer", async () => {
+    mockDocState.set("users/p1", {
+      email: "a@test.com",
+      status: "active",
+    });
+
+    const res = await partnerRequest(buildApp())
+      .post("/api/notifications/vendor-registration")
+      .send({
+        businessName: "Shop A",
+        email: "a@test.com",
+        phoneNumber: "5551234567",
+        streetAddress: "123 Main St",
+        city: "Springfield",
+        state: "CA",
+        zipCode: "90210",
+      });
+
+    expect(res.status).toBe(409);
+    expect(res.body.message).toMatch(/already registered as a customer/i);
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it("sends two emails: admin alert and partner confirmation", async () => {
