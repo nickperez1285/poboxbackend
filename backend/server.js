@@ -75,7 +75,16 @@ app.post(
   require("./routes/webhookRoutes"),
 );
 
-app.use(express.json());
+const standardJsonParser = express.json();
+app.use((req, res, next) => {
+  if (
+    req.method === "POST" &&
+    req.path === "/api/notifications/group-email"
+  ) {
+    return next();
+  }
+  return standardJsonParser(req, res, next);
+});
 app.use(express.urlencoded({ extended: true }));
 
 app.use("/api/notifications", notificationRoutes);

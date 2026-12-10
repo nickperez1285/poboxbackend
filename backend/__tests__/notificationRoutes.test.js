@@ -115,27 +115,48 @@ jest.mock("../config/firebaseAdmin", () => {
         existing.push(payload);
         mockCollectionDocs.set(path, existing);
       },
-      where: (field, op, value) => ({
-        limit: () => ({
+      async get() {
+        const docs = [];
+        mockDocState.forEach((data, docPath) => {
+          if (
+            docPath.startsWith(`${path.replace(/\/$/, "")}/`) &&
+            docPath.split("/").length === 2
+          ) {
+            docs.push({
+              id: docPath.split("/").pop(),
+              data: () => data,
+            });
+          }
+        });
+        return { empty: docs.length === 0, docs };
+      },
+      where: (field, op, value) => {
+        const query = {
           async get() {
-            const allDocs = mockDocState;
             const matches = [];
-            allDocs.forEach((data, docPath) => {
-              if (docPath.startsWith(path.replace(/\/$/, "") + "/") && data?.[field] === value) {
+            mockDocState.forEach((data, docPath) => {
+              if (
+                docPath.startsWith(`${path.replace(/\/$/, "")}/`) &&
+                docPath.split("/").length === 2 &&
+                data?.[field] === value
+              ) {
                 matches.push({
+                  id: docPath.split("/").pop(),
                   data: () => data,
                   ref: {
                     async update(updates) {
                       mockDocState.set(docPath, applyMerge(data, updates));
-                    }
-                  }
+                    },
+                  },
                 });
               }
             });
             return { empty: matches.length === 0, docs: matches };
-          }
-        })
-      })
+          },
+          limit: () => query,
+        };
+        return query;
+      },
     })
   });
 
@@ -170,7 +191,7 @@ const notificationRoutes = require("../routes/notificationRoutes");
 
 const buildApp = () => {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "4.5mb" }));
   app.use("/api/notifications", notificationRoutes);
   return app;
 };
@@ -254,6 +275,51 @@ describe("POST /login-account-type", () => {
 });
 
 describe("POST /preferred-location", () => {
+  it("emails a partner when a customer first selects their location", async () => {
+    mockDocState.set("users/u1", {
+      name: "Alice Rivera",
+      email: "alice@example.com",
+      packagesCheckedIn: 0,
+    });
+    mockDocState.set("partners/p1", {
+      approved: true,
+      businessName: "Main Street Shop",
+      firstName: "Jordan",
+      email: "partner@example.com",
+    });
+
+    const res = await customerRequest(buildApp())
+      .post("/api/notifications/preferred-location")
+      .send({ partnerId: "p1" });
+
+    expect(res.status).toBe(200);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const emailPayload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(emailPayload.to).toBe("partner@example.com");
+    expect(emailPayload.subject).toContain("Main Street Shop");
+    expect(emailPayload.text).toContain("Alice Rivera");
+    expect(emailPayload.text).toContain("look out for packages");
+  });
+
+  it("does not resend the notification when the same preference is saved again", async () => {
+    mockDocState.set("users/u1", {
+      prefLocation: { id: "p1", businessName: "Main Street Shop" },
+      packagesCheckedIn: 0,
+    });
+    mockDocState.set("partners/p1", {
+      approved: true,
+      businessName: "Main Street Shop",
+      email: "partner@example.com",
+    });
+
+    const res = await customerRequest(buildApp())
+      .post("/api/notifications/preferred-location")
+      .send({ partnerId: "p1" });
+
+    expect(res.status).toBe(200);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it("allows repeated location changes before the first package check-in", async () => {
     mockDocState.set("users/u1", { packagesCheckedIn: 0 });
     mockDocState.set("partners/p2", {
@@ -316,6 +382,84 @@ describe("POST /preferred-location", () => {
 
     expect(res.status).toBe(200);
     expect(mockDocState.get("users/u1").prefLocation.id).toBe("p2");
+  });
+});
+
+describe("POST /group-email", () => {
+  it("sends the message and attachments only to approved partners", async () => {
+    mockDocState.set("partners/p1", {
+      approved: true,
+      email: "approved@example.com",
+    });
+    mockDocState.set("partners/p2", {
+      approved: false,
+      email: "pending@example.com",
+    });
+    mockDocState.set("partners/p3", { approved: true });
+
+    const attachments = [
+      {
+        filename: "partner-guide.pdf",
+        content: Buffer.from("guide").toString("base64"),
+        content_type: "application/pdf",
+      },
+    ];
+    const res = await adminRequest(buildApp())
+      .post("/api/notifications/group-email")
+      .send({
+        subject: "Partner update",
+        html: "<p>Important information</p>",
+        attachments,
+      });
+
+    expect(res.status).toBe(200);
+      expect(res.body.sent).toBe(1);
+    expect(res.body.skipped).toBe(1);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+    const sentPayloads = global.fetch.mock.calls.map(([, options]) =>
+      JSON.parse(options.body),
+    );
+      expect(sentPayloads.map((payload) => payload.to)).toEqual(["approved@example.com"]);
+    expect(sentPayloads[0].attachments).toEqual(attachments);
+  });
+
+  it("rejects invalid attachment counts", async () => {
+    const attachments = Array.from({ length: 6 }, (_, index) => ({
+      filename: `file-${index}.txt`,
+      content: Buffer.from("file").toString("base64"),
+      content_type: "text/plain",
+    }));
+
+    const res = await adminRequest(buildApp())
+      .post("/api/notifications/group-email")
+      .send({ subject: "Partner update", html: "<p>Message</p>", attachments });
+
+    expect(res.status).toBe(400);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects attachments larger than 3 MB", async () => {
+    const oversizedContent = Buffer.alloc(3 * 1024 * 1024 + 1).toString(
+      "base64",
+    );
+    const res = await adminRequest(buildApp())
+      .post("/api/notifications/group-email")
+      .send({
+        subject: "Partner update",
+        html: "<p>Message</p>",
+        attachments: [
+          {
+            filename: "large.pdf",
+            content: oversizedContent,
+            content_type: "application/pdf",
+          },
+        ],
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/no more than 3 MB/i);
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });
 

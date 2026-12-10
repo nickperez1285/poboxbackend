@@ -13,6 +13,9 @@ const {
 const router = express.Router();
 const getDb = () => getFirestore();
 const PREFERRED_LOCATION_LOCK_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_GROUP_EMAIL_ATTACHMENT_COUNT = 5;
+const MAX_GROUP_EMAIL_ATTACHMENT_SIZE = 3 * 1024 * 1024;
+const MAX_GROUP_EMAIL_TOTAL_ATTACHMENT_SIZE = 3 * 1024 * 1024;
 
 router.post("/login-account-type", async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
@@ -60,8 +63,10 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
     const userRef = db.doc(`users/${req.auth.uid}`);
     const partnerRef = db.doc(`partners/${partnerId}`);
     let preferredLocation;
+    let partnerNotification = null;
 
     await db.runTransaction(async (transaction) => {
+      partnerNotification = null;
       const [userSnap, partnerSnap] = await Promise.all([
         transaction.get(userRef),
         transaction.get(partnerRef),
@@ -80,6 +85,7 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
       }
 
       const userData = userSnap.data();
+      const partnerData = partnerSnap.data();
       const firstCheckInAt = timestampToDate(userData.firstPackageCheckedInAt);
       const lockedUntil =
         timestampToDate(userData.prefLocationLockedUntil) ||
@@ -96,7 +102,7 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
         throw error;
       }
 
-      const address = partnerAddressFromPartnerDoc(partnerSnap.data());
+      const address = partnerAddressFromPartnerDoc(partnerData);
       preferredLocation = {
         id: partnerId,
         businessName: address.businessName || "Unknown Partner",
@@ -105,6 +111,19 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
         state: address.state,
         zipCode: address.zipCode,
       };
+
+      const currentPreferredPartnerId =
+        typeof userData.prefLocation === "string"
+          ? userData.prefLocation
+          : userData.prefLocation?.id;
+      if (currentPreferredPartnerId !== partnerId) {
+        partnerNotification = {
+          to: String(partnerData.email || "").trim(),
+          partnerName: String(partnerData.firstName || "").trim(),
+          businessName: preferredLocation.businessName,
+          customerName: String(userData.name || "").trim(),
+        };
+      }
 
       transaction.set(
         userRef,
@@ -116,6 +135,26 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
         { merge: true },
       );
     });
+
+    if (partnerNotification?.to) {
+      const customerLabel = partnerNotification.customerName || "A customer";
+      const customerReference =
+        partnerNotification.customerName || "this customer";
+      try {
+        await sendEmail({
+          to: partnerNotification.to,
+          replyTo: adminInbox,
+          subject: `${customerLabel} selected ${partnerNotification.businessName} as their preferred location`,
+          text: `Hello ${partnerNotification.partnerName || "Partner"},\n\n${customerLabel} selected ${partnerNotification.businessName} as their preferred Porch P.O. Box location. Please look out for packages being sent to your location for ${customerReference}. When a package arrives, check it in through your Partner Dashboard so the customer can be notified for pickup.\n\nPorch P.O. Box`,
+        });
+      } catch (emailError) {
+        console.error("Preferred-location partner email failed:", emailError);
+      }
+    } else if (partnerNotification) {
+      console.warn("Preferred-location partner email skipped: partner has no email.", {
+        partnerId,
+      });
+    }
 
     return res.json({ success: true, prefLocation: preferredLocation });
   } catch (error) {
@@ -1282,13 +1321,86 @@ router.post(
   requireAuth,
   loadAuthContext,
   requireAdmin,
+  express.json({ limit: "4.5mb" }),
   async (req, res) => {
     const { subject, html } = req.body || {};
 
-    if (!subject || !html) {
+    if (
+      typeof subject !== "string" ||
+      !subject.trim() ||
+      typeof html !== "string" ||
+      !html.trim()
+    ) {
       return res
         .status(400)
         .json({ message: "Subject and HTML body are required" });
+    }
+
+    const rawAttachments = req.body.attachments ?? [];
+    if (
+      !Array.isArray(rawAttachments) ||
+      rawAttachments.length > MAX_GROUP_EMAIL_ATTACHMENT_COUNT
+    ) {
+      return res.status(400).json({
+        message: `Attach no more than ${MAX_GROUP_EMAIL_ATTACHMENT_COUNT} files.`,
+      });
+    }
+
+    const attachments = [];
+    let totalAttachmentSize = 0;
+    for (const attachment of rawAttachments) {
+      if (
+        !attachment ||
+        typeof attachment !== "object" ||
+        typeof attachment.filename !== "string" ||
+        typeof attachment.content !== "string" ||
+        (attachment.content_type != null &&
+          typeof attachment.content_type !== "string")
+      ) {
+        return res.status(400).json({ message: "Invalid attachment." });
+      }
+
+      const filename = attachment.filename
+        .split(/[\\/]/)
+        .pop()
+        .trim();
+      const content = attachment.content;
+      const contentType = (
+        attachment.content_type || "application/octet-stream"
+      ).trim();
+      if (
+        !filename ||
+        filename.length > 255 ||
+        /[\r\n\0]/.test(filename) ||
+        !/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(contentType) ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(content)
+      ) {
+        return res.status(400).json({ message: "Invalid attachment details." });
+      }
+
+      const contentBuffer = Buffer.from(content, "base64");
+      const fileSize = contentBuffer.length;
+      if (fileSize === 0 || contentBuffer.toString("base64") !== content) {
+        return res.status(400).json({ message: "Invalid attachment content." });
+      }
+      if (fileSize > MAX_GROUP_EMAIL_ATTACHMENT_SIZE) {
+        return res.status(400).json({
+          message: "Each attachment must be no more than 3 MB.",
+        });
+      }
+
+      totalAttachmentSize += fileSize;
+      if (totalAttachmentSize > MAX_GROUP_EMAIL_TOTAL_ATTACHMENT_SIZE) {
+        return res.status(400).json({
+          message: "Attachments must total no more than 3 MB.",
+        });
+      }
+
+      attachments.push({
+        filename,
+        content,
+        content_type: contentType,
+      });
     }
 
     try {
@@ -1304,18 +1416,22 @@ router.post(
           .json({ success: true, sent: 0, message: "No approved partners found" });
       }
 
-      const results = { sent: 0, failed: 0, errors: [] };
+      const results = { sent: 0, failed: 0, skipped: 0, errors: [] };
 
       await Promise.all(
         partnersSnap.docs.map(async (docSnap) => {
           const partner = docSnap.data();
-          if (!partner.email) return;
+          if (!partner.email) {
+            results.skipped++;
+            return;
+          }
           try {
             await sendEmail({
               to: partner.email,
               replyTo: adminInbox,
-              subject: `[Porch P.O. Box] ${subject}`,
-              html: htmlEmail(html),
+              subject: `[Porch P.O. Box] ${subject.trim()}`,
+              html: htmlEmail(html.trim()),
+              attachments: attachments.length > 0 ? attachments : undefined,
             });
             results.sent++;
           } catch (err) {
@@ -1329,9 +1445,11 @@ router.post(
         success: true,
         sent: results.sent,
         failed: results.failed,
+        skipped: results.skipped,
         errors: results.errors,
         message: `Email sent to ${results.sent} partner(s)` +
-          (results.failed ? ` (${results.failed} failed)` : ""),
+          (results.failed ? ` (${results.failed} failed)` : "") +
+          (results.skipped ? ` (${results.skipped} skipped: no email address)` : ""),
       });
     } catch (error) {
       console.error("Group email failed:", error);
