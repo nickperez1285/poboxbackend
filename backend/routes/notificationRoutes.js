@@ -969,6 +969,24 @@ router.post(
       const partnerRef = db.doc(`partners/${partnerId}`);
       const partnerSnap = await partnerRef.get();
       const partnerData = partnerSnap.exists ? partnerSnap.data() : {};
+      const partnerEmail = String(partnerData.email || "").trim();
+      const partnerPhone = String(
+        partnerData.phoneNumber || partnerData.phone || "",
+      ).trim();
+      const partnerContactHtml = [
+        partnerEmail &&
+          `<p style="margin:4px 0"><strong>Email:</strong> <a href="mailto:${esc(partnerEmail)}">${esc(partnerEmail)}</a></p>`,
+        partnerPhone &&
+          `<p style="margin:4px 0"><strong>Phone:</strong> <a href="tel:${esc(partnerPhone)}">${esc(partnerPhone)}</a></p>`,
+      ]
+        .filter(Boolean)
+        .join("");
+      const partnerContactText = [
+        partnerEmail && `Email: ${partnerEmail}`,
+        partnerPhone && `Phone: ${partnerPhone}`,
+      ]
+        .filter(Boolean)
+        .join("\n");
       const now = Date.now();
       const TEN_MINUTES = 10 * 60 * 1000;
 
@@ -1039,8 +1057,18 @@ router.post(
               <p>Hello ${recipient.name || "there"},</p>
               <p>A package has been checked in for you at <strong>${vendorName}</strong>.</p>
               <p>You can pick it up at your convenience during open hours.</p>
+              ${
+                partnerContactHtml
+                  ? `<div style="margin:20px 0;padding:14px;background:#f8f8f8;border-radius:8px"><p style="margin:0 0 8px"><strong>Partner contact</strong></p>${partnerContactHtml}</div>`
+                  : ""
+              }
               <p style="color:#666;font-size:14px">Questions? Just reply to this email and we'll be happy to help.</p>
             `),
+              text: `Hello ${recipient.name || "there"},\n\nA package has been checked in for you at ${vendorName}.\nYou can pick it up at your convenience during open hours.${
+                partnerContactText
+                  ? `\n\nPartner contact:\n${partnerContactText}`
+                  : ""
+              }\n\nQuestions? Just reply to this email and we'll be happy to help.`,
             });
             console.log(`Check-in email sent to ${recipient.email}`);
           } catch (emailErr) {

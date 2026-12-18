@@ -566,7 +566,11 @@ describe("POST /package-check-in", () => {
 
   it("sets first-time inactive user to trial and sends email", async () => {
     mockDocState.set("users/u1", { email: "a@test.com", status: "inactive", packagesCheckedIn: 0, notificationsEnabled: true });
-    mockDocState.set("partners/p1", { packageCheckInCount: 0 });
+    mockDocState.set("partners/p1", {
+      packageCheckInCount: 0,
+      email: "partner@example.com",
+      phoneNumber: "555-123-4567",
+    });
 
     const res = await partnerRequest(buildApp()).post("/api/notifications/package-check-in").send({
       vendorName: "Shop A", partnerId: "p1",
@@ -579,6 +583,11 @@ describe("POST /package-check-in", () => {
     expect(mockDocState.get("partners/p1/packageCounts/u1").count).toBe(1);
     expect(mockDocState.get("partners/p1/packageCounts/u1").totalReceived).toBe(1);
     expect(global.fetch).toHaveBeenCalledTimes(1);
+    const emailPayload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(emailPayload.html).toContain("partner@example.com");
+    expect(emailPayload.html).toContain("555-123-4567");
+    expect(emailPayload.text).toContain("Email: partner@example.com");
+    expect(emailPayload.text).toContain("Phone: 555-123-4567");
     expect(mockDocState.get("users/u1").prefLocation).toEqual({
       id: "p1",
       businessName: "Shop A",
