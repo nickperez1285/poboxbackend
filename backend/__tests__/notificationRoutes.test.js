@@ -164,6 +164,17 @@ jest.mock("../config/firebaseAdmin", () => {
     admin,
     getAuth: () => ({
       verifyIdToken: jest.fn(),
+      getUser: async (uid) => {
+        const user = [...mockAuthUsers.values()].find(
+          (authUser) => authUser.uid === uid,
+        );
+        if (!user) {
+          const error = new Error("User not found");
+          error.code = "auth/user-not-found";
+          throw error;
+        }
+        return user;
+      },
       getUserByEmail: async (email) => {
         const user = mockAuthUsers.get(email);
         if (!user) {
@@ -268,6 +279,44 @@ describe("POST /login-account-type", () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ accountType: "partner" });
+  });
+
+  it("reports whether a partner account supports password sign-in", async () => {
+    mockAuthUsers.set("partner@test.com", {
+      uid: "google-partner",
+      providerData: [{ providerId: "google.com" }],
+    });
+    mockDocState.set("partners/google-partner", {
+      email: "partner@test.com",
+    });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: "partner@test.com" });
+
+    expect(res.body).toEqual({
+      accountType: "partner",
+      hasPasswordProvider: false,
+    });
+  });
+
+  it("reports password sign-in for an email/password partner account", async () => {
+    mockAuthUsers.set("partner@test.com", {
+      uid: "password-partner",
+      providerData: [{ providerId: "password" }],
+    });
+    mockDocState.set("partners/password-partner", {
+      email: "partner@test.com",
+    });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: "partner@test.com" });
+
+    expect(res.body).toEqual({
+      accountType: "partner",
+      hasPasswordProvider: true,
+    });
   });
 
   it("reports conflicting customer and partner profiles for one email", async () => {

@@ -17,6 +17,25 @@ const MAX_GROUP_EMAIL_ATTACHMENT_COUNT = 5;
 const MAX_GROUP_EMAIL_ATTACHMENT_SIZE = 3 * 1024 * 1024;
 const MAX_GROUP_EMAIL_TOTAL_ATTACHMENT_SIZE = 3 * 1024 * 1024;
 
+const passwordProviderStatus = (authUser) => {
+  const providers = authUser.providerData || [];
+  return providers.length
+    ? providers.some((provider) => provider.providerId === "password")
+    : null;
+};
+
+const getPasswordProviderStatus = async (uid) => {
+  try {
+    const authUser = await getAuth().getUser(uid);
+    return passwordProviderStatus(authUser);
+  } catch (error) {
+    if (error.code === "auth/user-not-found") {
+      return null;
+    }
+    throw error;
+  }
+};
+
 router.post("/login-account-type", async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -39,10 +58,22 @@ router.post("/login-account-type", async (req, res) => {
       return res.json({ accountType: "conflict" });
     }
     if (partnerCount) {
-      return res.json({ accountType: "partner" });
+      const hasPasswordProvider = await getPasswordProviderStatus(
+        partnersByEmail.docs[0].id,
+      );
+      return res.json({
+        accountType: "partner",
+        ...(hasPasswordProvider === null ? {} : { hasPasswordProvider }),
+      });
     }
     if (customerCount) {
-      return res.json({ accountType: "customer" });
+      const hasPasswordProvider = await getPasswordProviderStatus(
+        customersByEmail.docs[0].id,
+      );
+      return res.json({
+        accountType: "customer",
+        ...(hasPasswordProvider === null ? {} : { hasPasswordProvider }),
+      });
     }
 
     let user;
@@ -65,7 +96,11 @@ router.post("/login-account-type", async (req, res) => {
       : customerDoc.exists
         ? "customer"
         : "unknown";
-    return res.json({ accountType });
+    const hasPasswordProvider = passwordProviderStatus(user);
+    return res.json({
+      accountType,
+      ...(hasPasswordProvider === null ? {} : { hasPasswordProvider }),
+    });
   } catch (error) {
     console.error("Login account type lookup failed:", error);
     return res.status(500).json({ message: "Unable to check account type." });
