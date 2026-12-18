@@ -319,6 +319,24 @@ describe("POST /login-account-type", () => {
     });
   });
 
+  it("finds admin accounts by their Auth email when the profile has no email field", async () => {
+    mockAuthUsers.set("admin@test.com", {
+      uid: "admin-1",
+      email: "admin@test.com",
+      providerData: [{ providerId: "google.com" }],
+    });
+    mockDocState.set("users/admin-1", { isAdmin: true });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: "admin@test.com" });
+
+    expect(res.body).toEqual({
+      accountType: "admin",
+      hasPasswordProvider: false,
+    });
+  });
+
   it("reports conflicting customer and partner profiles for one email", async () => {
     mockDocState.set("partners/partner-1", { email: "shared@test.com" });
     mockDocState.set("users/customer-1", { email: "shared@test.com" });

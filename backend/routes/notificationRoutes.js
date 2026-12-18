@@ -24,16 +24,20 @@ const passwordProviderStatus = (authUser) => {
     : null;
 };
 
-const getPasswordProviderStatus = async (uid) => {
+const getAuthUserForUid = async (uid) => {
   try {
-    const authUser = await getAuth().getUser(uid);
-    return passwordProviderStatus(authUser);
+    return await getAuth().getUser(uid);
   } catch (error) {
     if (error.code === "auth/user-not-found") {
       return null;
     }
     throw error;
   }
+};
+
+const getPasswordProviderStatus = async (uid) => {
+  const authUser = await getAuthUserForUid(uid);
+  return authUser ? passwordProviderStatus(authUser) : null;
 };
 
 router.post("/login-account-type", async (req, res) => {
@@ -67,11 +71,37 @@ router.post("/login-account-type", async (req, res) => {
       });
     }
     if (customerCount) {
+      const customerProfile = customersByEmail.docs[0];
       const hasPasswordProvider = await getPasswordProviderStatus(
-        customersByEmail.docs[0].id,
+        customerProfile.id,
       );
       return res.json({
-        accountType: "customer",
+        accountType: customerProfile.data()?.isAdmin === true
+          ? "admin"
+          : "customer",
+        ...(hasPasswordProvider === null ? {} : { hasPasswordProvider }),
+      });
+    }
+
+    const adminProfiles = await db
+      .collection("users")
+      .where("isAdmin", "==", true)
+      .get();
+    const matchingAdmins = [];
+    for (const profile of adminProfiles.docs) {
+      const authUser = await getAuthUserForUid(profile.id);
+      if (authUser?.email?.trim().toLowerCase() === email) {
+        matchingAdmins.push({ profile, authUser });
+      }
+    }
+    if (matchingAdmins.length > 1) {
+      return res.json({ accountType: "conflict" });
+    }
+    if (matchingAdmins.length === 1) {
+      const { authUser, profile } = matchingAdmins[0];
+      const hasPasswordProvider = passwordProviderStatus(authUser);
+      return res.json({
+        accountType: "admin",
         ...(hasPasswordProvider === null ? {} : { hasPasswordProvider }),
       });
     }
@@ -94,7 +124,9 @@ router.post("/login-account-type", async (req, res) => {
     const accountType = partnerDoc.exists
       ? "partner"
       : customerDoc.exists
-        ? "customer"
+        ? customerDoc.data()?.isAdmin === true
+          ? "admin"
+          : "customer"
         : "unknown";
     const hasPasswordProvider = passwordProviderStatus(user);
     return res.json({
