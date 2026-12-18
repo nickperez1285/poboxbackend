@@ -24,6 +24,27 @@ router.post("/login-account-type", async (req, res) => {
   }
 
   try {
+    const db = getDb();
+    const [partnersByEmail, customersByEmail] = await Promise.all([
+      db.collection("partners").where("email", "==", email).limit(2).get(),
+      db.collection("users").where("email", "==", email).limit(2).get(),
+    ]);
+
+    const partnerCount = partnersByEmail.docs.length;
+    const customerCount = customersByEmail.docs.length;
+    if (partnerCount && customerCount) {
+      return res.json({ accountType: "conflict" });
+    }
+    if (partnerCount > 1 || customerCount > 1) {
+      return res.json({ accountType: "conflict" });
+    }
+    if (partnerCount) {
+      return res.json({ accountType: "partner" });
+    }
+    if (customerCount) {
+      return res.json({ accountType: "customer" });
+    }
+
     let user;
     try {
       user = await getAuth().getUserByEmail(email);
@@ -34,7 +55,6 @@ router.post("/login-account-type", async (req, res) => {
       throw error;
     }
 
-    const db = getDb();
     const [partnerDoc, customerDoc] = await Promise.all([
       db.doc(`partners/${user.uid}`).get(),
       db.doc(`users/${user.uid}`).get(),

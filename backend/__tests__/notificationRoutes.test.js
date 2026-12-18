@@ -256,6 +256,32 @@ describe("POST /login-account-type", () => {
     expect(res.body).toEqual({ accountType: "customer" });
   });
 
+  it("finds a partner profile by email when its Auth UID differs", async () => {
+    mockAuthUsers.set("partner@test.com", { uid: "google-account" });
+    mockDocState.set("partners/password-account", {
+      email: "partner@test.com",
+    });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: "partner@test.com" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ accountType: "partner" });
+  });
+
+  it("reports conflicting customer and partner profiles for one email", async () => {
+    mockDocState.set("partners/partner-1", { email: "shared@test.com" });
+    mockDocState.set("users/customer-1", { email: "shared@test.com" });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/login-account-type")
+      .send({ email: "shared@test.com" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ accountType: "conflict" });
+  });
+
   it("does not reveal an account type for an unknown email", async () => {
     const res = await request(buildApp())
       .post("/api/notifications/login-account-type")
