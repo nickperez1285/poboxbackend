@@ -381,7 +381,10 @@ describe("POST /preferred-location", () => {
     mockDocState.set("partners/p1", {
       approved: true,
       businessName: "Main Street Shop",
+      email: "partner@example.com",
+      phoneNumber: "555-0100",
       firstName: "Jordan",
+      lastName: "Lee",
       email: "partner@example.com",
     });
 
@@ -400,6 +403,9 @@ describe("POST /preferred-location", () => {
     expect(emailPayload.html).toMatch(/href="https:\/\/[^"]+\/partner"/);
     expect(emailPayload.html).toContain(">Review Customer</a>");
     expect(mockDocState.get("users/u1").prefLocation.status).toBe("pending");
+    expect(mockDocState.get("users/u1").prefLocation.partnerContactName).toBe(
+      "Jordan Lee",
+    );
   });
 
   it("does not resend the notification when the same preference is saved again", async () => {
@@ -434,6 +440,8 @@ describe("POST /preferred-location", () => {
     mockDocState.set("partners/p1", {
       approved: true,
       businessName: "Main Street Shop",
+      email: "partner@example.com",
+      phoneNumber: "555-0100",
     });
 
     const res = await customerRequest(buildApp())
@@ -447,6 +455,12 @@ describe("POST /preferred-location", () => {
     expect(secondRes.status).toBe(200);
     expect(mockDocState.get("users/u1").prefLocation.id).toBe("p1");
     expect(mockDocState.get("users/u1").prefLocation.businessName).toBe("Main Street Shop");
+    expect(mockDocState.get("users/u1").prefLocation.email).toBe(
+      "partner@example.com",
+    );
+    expect(mockDocState.get("users/u1").prefLocation.phoneNumber).toBe(
+      "555-0100",
+    );
     expect(mockDocState.get("users/u1").prefLocationLockedUntil).toBeUndefined();
   });
 

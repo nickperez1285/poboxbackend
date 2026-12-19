@@ -192,11 +192,20 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
       const address = partnerAddressFromPartnerDoc(partnerData);
       preferredLocation = {
         id: partnerId,
+        ...([partnerData.firstName, partnerData.lastName].some(Boolean)
+          ? {
+              partnerContactName: [partnerData.firstName, partnerData.lastName]
+                .filter(Boolean)
+                .join(" "),
+            }
+          : {}),
         businessName: address.businessName || "Unknown Partner",
         streetAddress: address.streetAddress,
         city: address.city,
         state: address.state,
         zipCode: address.zipCode,
+        email: String(partnerData.email || "").trim(),
+        phoneNumber: String(partnerData.phoneNumber || partnerData.phone || "").trim(),
         status: "pending",
       };
 
@@ -488,6 +497,7 @@ router.post(
                 <p>Hello ${esc(customerData.name || "there")},</p>
                 <p><strong>${esc(address.businessName || "Your preferred location")}</strong> accepted your Porch P.O. Box location request.</p>
                 <p>You can now use this shipping address:</p>
+                ${address.partnerContactName ? `<p style="margin:0 0 4px"><strong>${esc(address.partnerContactName)}</strong></p>` : ""}
                 <p style="padding:12px 16px;background:#f8f5ea;border-radius:8px;font-weight:bold">${esc(formattedAddress)}</p>
                 <p style="text-align:center;margin:28px 0">
                   <a href="${esc(`${frontendUrl}/profile`)}" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">View My Location</a>
@@ -549,6 +559,9 @@ function userHasPreferredLocation(userData) {
 function partnerAddressFromPartnerDoc(partnerData) {
   const p = partnerData || {};
   return {
+    partnerContactName: [p.firstName || "", p.lastName || ""]
+      .filter(Boolean)
+      .join(" "),
     businessName: p.businessName || p.business_name || "",
     streetAddress: p.streetAddress || p.street_address || "",
     city: p.city || "",
@@ -1298,6 +1311,9 @@ router.post(
         const partnerAddress = partnerAddressFromPartnerDoc(partnerData);
         const checkedInLocation = {
           id: String(partnerId),
+          ...(partnerAddress.partnerContactName
+            ? { partnerContactName: partnerAddress.partnerContactName }
+            : {}),
           businessName:
             partnerAddress.businessName || vendorName || "Unknown Partner",
           streetAddress: partnerAddress.streetAddress,
