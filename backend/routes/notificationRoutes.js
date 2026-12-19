@@ -1257,6 +1257,7 @@ router.post(
       const partnerPhone = String(
         partnerData.phoneNumber || partnerData.phone || "",
       ).trim();
+      const partnerStoreHours = String(partnerData.storeHours || "").trim();
       const partnerContactHtml = [
         partnerEmail &&
           `<p style="margin:4px 0"><strong>Email:</strong> <a href="mailto:${esc(partnerEmail)}">${esc(partnerEmail)}</a></p>`,
@@ -1345,6 +1346,11 @@ router.post(
               <p>A package has been checked in for you at <strong>${vendorName}</strong>.</p>
               <p>Contact ${vendorName} during open hours to arrange pickup.</p>
               ${
+                partnerStoreHours
+                  ? `<div style="margin:16px 0;padding:14px;background:#fff8df;border-radius:8px"><p style="margin:0"><strong>Pickup hours:</strong> ${esc(partnerStoreHours)}</p></div>`
+                  : ""
+              }
+              ${
                 partnerContactHtml
                   ? `<div style="margin:20px 0;padding:14px;background:#f8f8f8;border-radius:8px"><p style="margin:0 0 8px"><strong>Partner contact</strong></p>${partnerContactHtml}</div>`
                   : ""
@@ -1352,6 +1358,10 @@ router.post(
               <p style="color:#666;font-size:14px">Questions? Just reply to this email and we'll be happy to help.</p>
             `),
               text: `Hello ${recipient.name || "there"},\n\nA package has been checked in for you at ${vendorName}.\nYou can pick it up at your convenience during open hours.${
+                partnerStoreHours
+                  ? `\n\nPickup hours:\n${partnerStoreHours}`
+                  : ""
+              }${
                 partnerContactText
                   ? `\n\nPartner contact:\n${partnerContactText}`
                   : ""

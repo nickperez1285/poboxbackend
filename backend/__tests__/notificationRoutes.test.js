@@ -775,6 +775,7 @@ describe("POST /package-check-in", () => {
       packageCheckInCount: 0,
       email: "partner@example.com",
       phoneNumber: "555-123-4567",
+      storeHours: "Monday-Friday: 9 AM-6 PM; Saturday: 10 AM-2 PM",
     });
 
     const res = await partnerRequest(buildApp()).post("/api/notifications/package-check-in").send({
@@ -793,6 +794,13 @@ describe("POST /package-check-in", () => {
     expect(emailPayload.html).toContain("555-123-4567");
     expect(emailPayload.text).toContain("Email: partner@example.com");
     expect(emailPayload.text).toContain("Phone: 555-123-4567");
+    expect(emailPayload.html).toContain("Pickup hours:");
+    expect(emailPayload.html).toContain(
+      "Monday-Friday: 9 AM-6 PM; Saturday: 10 AM-2 PM",
+    );
+    expect(emailPayload.text).toContain(
+      "Pickup hours:\nMonday-Friday: 9 AM-6 PM; Saturday: 10 AM-2 PM",
+    );
     expect(mockDocState.get("users/u1").prefLocation).toEqual({
       id: "p1",
       businessName: "Shop A",
