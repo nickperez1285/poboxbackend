@@ -385,9 +385,31 @@ router.get(
             name: data.name || "",
             email: data.email || "",
             phoneNumber: data.phoneNumber || "",
+            streetAddress: data.streetAddress || "",
+            city: data.city || "",
+            state: data.state || "",
+            zipCode: data.zipCode || "",
+            accountStatus: getEffectiveUserStatus(data),
+            authProvider: data.authProvider || "email",
+            notificationsEnabled: data.notificationsEnabled !== false,
+            packagesCheckedIn: Number(data.packagesCheckedIn) || 0,
+            packagesDelivered: Number(data.packagesDelivered) || 0,
+            createdAt: timestampToDate(data.createdAt)?.toISOString() || null,
+            subscribedAt:
+              timestampToDate(data.subscribedAt)?.toISOString() || null,
+            subscriptionEndsAt:
+              timestampToDate(data.subscriptionEndsAt)?.toISOString() || null,
+            termsAccepted: data.termsAccepted === true,
+            termsAcceptedAt:
+              timestampToDate(data.termsAcceptedAt)?.toISOString() || null,
+            termsVersion: data.termsVersion || "",
             status: data.prefLocation?.status || "accepted",
-            requestedAt: data.prefLocationLastChangedAt || null,
-            acceptedAt: data.prefLocationAcceptedAt || null,
+            requestedAt:
+              timestampToDate(data.prefLocationLastChangedAt)?.toISOString() ||
+              null,
+            acceptedAt:
+              timestampToDate(data.prefLocationAcceptedAt)?.toISOString() ||
+              null,
           };
         })
         .sort((a, b) => {
@@ -933,9 +955,17 @@ router.post("/welcome", async (req, res) => {
         <h2 style="margin:0 0 16px;color:#121212">Welcome, ${esc(name || "there")}!</h2>
         <p>Your Porch P.O. Box account has been created successfully.</p>
         <p>Your <strong>first package delivery is on us</strong> — no subscription needed to try the service.</p>
-        <p>Ready to get started? View our plans and subscribe today:</p>
+        <h3 style="color:#8a6a00;margin:24px 0 12px">How to get started</h3>
+        <ol style="padding-left:22px;margin:0 0 24px;line-height:1.7">
+          <li>Choose your preferred Porch P.O. Box location.</li>
+          <li>Wait for the partner to accept you as their customer. You will receive confirmation by email and on your user profile.</li>
+          <li>Your new Porch P.O. Box shipping address and contact information will appear after your partner accepts you.</li>
+          <li>When shipping to your partner, include your name, “c/o Porch P.O. Box,” and the partner address.</li>
+          <li>Await notification that your package has arrived.</li>
+          <li>Pick up your package during the listed partner hours.</li>
+        </ol>
         <p style="text-align:center;margin:28px 0">
-          <a href="https://porchpobox.com/plans" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">View Plans</a>
+          <a href="${frontendUrl}/profile" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">Choose My Location</a>
         </p>
         <p style="color:#666;font-size:14px">Questions? Just reply to this email and we'll be happy to help.</p>
       `),

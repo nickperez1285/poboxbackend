@@ -490,6 +490,12 @@ describe("POST /preferred-location", () => {
       name: "Alice",
       email: "alice@example.com",
       phoneNumber: "555-0101",
+      streetAddress: "10 Oak Street",
+      city: "Portland",
+      state: "OR",
+      zipCode: "97201",
+      status: "trial",
+      packagesCheckedIn: 2,
       prefLocation: { id: "p1", status: "pending" },
     });
     mockDocState.set("users/current-1", {
@@ -516,6 +522,12 @@ describe("POST /preferred-location", () => {
     expect(res.body[0]).toMatchObject({
       email: "alice@example.com",
       phoneNumber: "555-0101",
+      streetAddress: "10 Oak Street",
+      city: "Portland",
+      state: "OR",
+      zipCode: "97201",
+      accountStatus: "trial",
+      packagesCheckedIn: 2,
     });
     expect(res.body[1]).toMatchObject({
       email: "bob@example.com",
@@ -715,6 +727,27 @@ describe("POST /group-email", () => {
 });
 
 // ─── Package Check-In ────────────────────────────────────────────────────────
+
+describe("POST /welcome", () => {
+  it("includes the customer getting-started instructions", async () => {
+    const res = await request(buildApp())
+      .post("/api/notifications/welcome")
+      .send({ name: "Alice", email: "alice@example.com" });
+
+    expect(res.status).toBe(200);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(payload.to).toBe("alice@example.com");
+    expect(payload.html).toContain("Choose your preferred Porch P.O. Box location.");
+    expect(payload.html).toContain(
+      "Await notification that your package has arrived.",
+    );
+    expect(payload.html).toContain(
+      "Pick up your package during the listed partner hours.",
+    );
+    expect(payload.html).toContain("/profile");
+  });
+});
 
 describe("POST /package-check-in", () => {
   it("returns 400 if required fields are missing", async () => {
