@@ -1051,12 +1051,12 @@ router.post(
             await sendEmail({
               to: recipient.email,
               replyTo: adminInbox,
-              subject: `Package received at ${vendorName}`,
+              subject: `YOU RECEIVED A PACKAGE @ ${vendorName}`,
               html: htmlEmail(`
               <h2 style="margin:0 0 16px;color:#121212">Your Package Has Arrived!</h2>
               <p>Hello ${recipient.name || "there"},</p>
               <p>A package has been checked in for you at <strong>${vendorName}</strong>.</p>
-              <p>You can pick it up at your convenience during open hours.</p>
+              <p>Contact `${vendorName}` during open hours to arrange pickup .</p>
               ${
                 partnerContactHtml
                   ? `<div style="margin:20px 0;padding:14px;background:#f8f8f8;border-radius:8px"><p style="margin:0 0 8px"><strong>Partner contact</strong></p>${partnerContactHtml}</div>`
