@@ -19,14 +19,13 @@ jest.mock("../middleware/firebaseAuth", () => ({
   },
   requirePartnerAccount: (req, res, next) => next(),
   requireApprovedPartner: (req, res, next) => {
-    const partnerId = req.body?.partnerId;
-    if (!partnerId) {
-      return res.status(400).json({ message: "Missing partnerId" });
-    }
-    if (!req.isAdmin && req.authUid !== partnerId) {
+    const partnerId =
+      req.body?.partnerId || req.params?.partnerId || req.query?.partnerId;
+    if (partnerId && !req.isAdmin && req.authUid !== partnerId) {
       return res.status(403).json({ message: "Cannot act on behalf of another partner" });
     }
-    req.partnerId = partnerId;
+    req.partnerId = partnerId || req.authUid;
+    req.partnerProfile = mockDocState.get(`partners/${req.authUid}`) || {};
     next();
   },
 }));
@@ -38,6 +37,10 @@ const mockAuthUsers = new Map();
 const applyMerge = (existing, updates) => {
   const next = { ...(existing || {}) };
   Object.entries(updates).forEach(([key, value]) => {
+    if (value && typeof value === "object" && value.__delete) {
+      delete next[key];
+      return;
+    }
     if (value && typeof value === "object" && Object.prototype.hasOwnProperty.call(value, "__increment")) {
       next[key] = (Number(existing?.[key]) || 0) + value.__increment;
       return;
@@ -56,7 +59,8 @@ jest.mock("../config/firebaseAdmin", () => {
     firestore: {
       FieldValue: {
         increment: jest.fn((v) => ({ __increment: v })),
-        serverTimestamp: jest.fn(() => ({ __serverTimestamp: true }))
+        serverTimestamp: jest.fn(() => ({ __serverTimestamp: true })),
+        delete: jest.fn(() => ({ __delete: true })),
       },
       Timestamp: {
         fromDate: jest.fn((d) => ({ toDate: () => d, toMillis: () => d.getTime() })),
@@ -391,7 +395,11 @@ describe("POST /preferred-location", () => {
     expect(emailPayload.to).toBe("partner@example.com");
     expect(emailPayload.subject).toContain("Main Street Shop");
     expect(emailPayload.text).toContain("Alice Rivera");
-    expect(emailPayload.text).toContain("look out for packages");
+    expect(emailPayload.text).toContain("accept or reject");
+    expect(emailPayload.text).toContain("/partner");
+    expect(emailPayload.html).toMatch(/href="https:\/\/[^"]+\/partner"/);
+    expect(emailPayload.html).toContain(">Review Customer</a>");
+    expect(mockDocState.get("users/u1").prefLocation.status).toBe("pending");
   });
 
   it("does not resend the notification when the same preference is saved again", async () => {
@@ -475,6 +483,103 @@ describe("POST /preferred-location", () => {
 
     expect(res.status).toBe(200);
     expect(mockDocState.get("users/u1").prefLocation.id).toBe("p2");
+  });
+
+  it("lists pending and current customers for the signed-in partner", async () => {
+    mockDocState.set("users/pending-1", {
+      name: "Alice",
+      email: "alice@example.com",
+      phoneNumber: "555-0101",
+      prefLocation: { id: "p1", status: "pending" },
+    });
+    mockDocState.set("users/current-1", {
+      name: "Bob",
+      email: "bob@example.com",
+      phoneNumber: "555-0102",
+      prefLocation: { id: "p1", status: "accepted" },
+    });
+    mockDocState.set("users/other-1", {
+      name: "Charlie",
+      prefLocation: { id: "p2", status: "pending" },
+    });
+
+    const res = await request(buildApp())
+      .get("/api/notifications/partner-customers")
+      .set("x-test-uid", "p1");
+
+    expect(res.status).toBe(200);
+    expect(res.body.map((customer) => customer.name)).toEqual(["Alice", "Bob"]);
+    expect(res.body.map((customer) => customer.status)).toEqual([
+      "pending",
+      "accepted",
+    ]);
+    expect(res.body[0]).toMatchObject({
+      email: "alice@example.com",
+      phoneNumber: "555-0101",
+    });
+    expect(res.body[1]).toMatchObject({
+      email: "bob@example.com",
+      phoneNumber: "555-0102",
+    });
+  });
+
+  it("accepts a pending customer and emails them the shipping address", async () => {
+    mockDocState.set("partners/p1", {
+      approved: true,
+      businessName: "Main Street Shop",
+      streetAddress: "123 Main St",
+      city: "Portland",
+      state: "OR",
+      zipCode: "97201",
+    });
+    mockDocState.set("users/u1", {
+      name: "Alice Rivera",
+      email: "alice@example.com",
+      prefLocation: {
+        id: "p1",
+        businessName: "Main Street Shop",
+        streetAddress: "123 Main St",
+        city: "Portland",
+        state: "OR",
+        zipCode: "97201",
+        status: "pending",
+      },
+    });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/partner-customers/u1/decision")
+      .set("x-test-uid", "p1")
+      .send({ decision: "accept" });
+
+    expect(res.status).toBe(200);
+    expect(mockDocState.get("users/u1").prefLocation).toMatchObject({
+      id: "p1",
+      status: "accepted",
+      streetAddress: "123 Main St",
+      city: "Portland",
+      state: "OR",
+      zipCode: "97201",
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(payload.to).toBe("alice@example.com");
+    expect(payload.text).toContain("123 Main St, Portland, OR, 97201");
+  });
+
+  it("rejects a pending customer and clears their location", async () => {
+    mockDocState.set("users/u1", {
+      email: "alice@example.com",
+      prefLocation: { id: "p1", status: "pending" },
+    });
+
+    const res = await request(buildApp())
+      .post("/api/notifications/partner-customers/u1/decision")
+      .set("x-test-uid", "p1")
+      .send({ decision: "reject" });
+
+    expect(res.status).toBe(200);
+    expect(mockDocState.get("users/u1").prefLocation).toBeUndefined();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });
 

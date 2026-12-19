@@ -197,6 +197,7 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
         city: address.city,
         state: address.state,
         zipCode: address.zipCode,
+        status: "pending",
       };
 
       const currentPreferredPartnerId =
@@ -210,6 +211,10 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
           businessName: preferredLocation.businessName,
           customerName: String(userData.name || "").trim(),
         };
+      } else if (!userData.prefLocation?.status) {
+        preferredLocation.status = "accepted";
+      } else {
+        preferredLocation.status = userData.prefLocation.status;
       }
 
       transaction.set(
@@ -228,11 +233,21 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
       const customerReference =
         partnerNotification.customerName || "this customer";
       try {
+        const dashboardUrl = `${frontendUrl}/partner`;
         await sendEmail({
           to: partnerNotification.to,
           replyTo: adminInbox,
           subject: `${customerLabel} selected ${partnerNotification.businessName} as their preferred location`,
-          text: `Hello ${partnerNotification.partnerName || "Partner"},\n\n${customerLabel} selected ${partnerNotification.businessName} as their preferred Porch P.O. Box location. Please look out for packages being sent to your location for ${customerReference}. When a package arrives, check it in through your Partner Dashboard so the customer can be notified for pickup.\n\nPorch P.O. Box`,
+          html: htmlEmail(`
+            <h2 style="margin:0 0 16px;color:#121212">New Customer Request</h2>
+            <p>Hello ${esc(partnerNotification.partnerName || "Partner")},</p>
+            <p><strong>${esc(customerLabel)}</strong> selected ${esc(partnerNotification.businessName)} as their preferred Porch P.O. Box location.</p>
+            <p>Review the request and accept or reject ${esc(customerReference)} from your partner dashboard.</p>
+            <p style="text-align:center;margin:28px 0">
+              <a href="${esc(dashboardUrl)}" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">Review Customer</a>
+            </p>
+          `),
+          text: `Hello ${partnerNotification.partnerName || "Partner"},\n\n${customerLabel} selected ${partnerNotification.businessName} as their preferred Porch P.O. Box location. Review the request in your partner dashboard and accept or reject the customer: ${dashboardUrl}\n\nPorch P.O. Box`,
         });
       } catch (emailError) {
         console.error("Preferred-location partner email failed:", emailError);
@@ -259,6 +274,137 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
   }
 });
 
+router.get(
+  "/partner-customers",
+  requireAuth,
+  loadAuthContext,
+  requireApprovedPartner,
+  async (req, res) => {
+    try {
+      const partnerId = req.auth.uid;
+      const snapshot = await getDb().collection("users").get();
+      const customers = snapshot.docs
+        .filter((customer) => customer.data()?.prefLocation?.id === partnerId)
+        .map((customer) => {
+          const data = customer.data();
+          return {
+            id: customer.id,
+            name: data.name || "",
+            email: data.email || "",
+            phoneNumber: data.phoneNumber || "",
+            status: data.prefLocation?.status || "accepted",
+            requestedAt: data.prefLocationLastChangedAt || null,
+            acceptedAt: data.prefLocationAcceptedAt || null,
+          };
+        })
+        .sort((a, b) => {
+          if (a.status !== b.status) return a.status === "pending" ? -1 : 1;
+          return String(a.name).localeCompare(String(b.name));
+        });
+
+      return res.json(customers);
+    } catch (error) {
+      console.error("Partner customer lookup failed:", error);
+      return res.status(500).json({ message: "Unable to load customers." });
+    }
+  },
+);
+
+router.post(
+  "/partner-customers/:customerId/decision",
+  requireAuth,
+  loadAuthContext,
+  requireApprovedPartner,
+  async (req, res) => {
+    const customerId = String(req.params.customerId || "").trim();
+    const decision = String(req.body?.decision || "").trim().toLowerCase();
+    if (!customerId || !["accept", "reject"].includes(decision)) {
+      return res.status(400).json({
+        message: "A customer and valid accept or reject decision are required.",
+      });
+    }
+
+    try {
+      const db = getDb();
+      const partnerId = req.auth.uid;
+      const customerRef = db.doc(`users/${customerId}`);
+      const customerSnap = await customerRef.get();
+      if (!customerSnap.exists) {
+        return res.status(404).json({ message: "Customer profile was not found." });
+      }
+
+      const customerData = customerSnap.data();
+      const location = customerData.prefLocation;
+      if (
+        location?.id !== partnerId ||
+        (location?.status || "accepted") !== "pending"
+      ) {
+        return res.status(409).json({
+          message:
+            "This customer no longer has a pending request for your location.",
+        });
+      }
+
+      const partnerSnap = await db.doc(`partners/${partnerId}`).get();
+      const partnerData = partnerSnap.exists
+        ? partnerSnap.data()
+        : req.partnerProfile || {};
+      if (decision === "accept") {
+        await customerRef.update({
+          prefLocation: {
+            ...location,
+            status: "accepted",
+          },
+          prefLocationAcceptedAt: admin.firestore.FieldValue.serverTimestamp(),
+          prefLocationRejectedAt: admin.firestore.FieldValue.delete(),
+        });
+
+        const customerEmail = String(customerData.email || "").trim();
+        if (customerEmail) {
+          const address = partnerAddressFromPartnerDoc(partnerData);
+          const formattedAddress = formatAddress(address);
+          try {
+            await sendEmail({
+              to: customerEmail,
+              replyTo: adminInbox,
+              subject: `Your request to use ${address.businessName || "a Porch P.O. Box location"} was accepted`,
+              html: htmlEmail(`
+                <h2 style="margin:0 0 16px;color:#121212">You're Approved!</h2>
+                <p>Hello ${esc(customerData.name || "there")},</p>
+                <p><strong>${esc(address.businessName || "Your preferred location")}</strong> accepted your Porch P.O. Box location request.</p>
+                <p>You can now use this shipping address:</p>
+                <p style="padding:12px 16px;background:#f8f5ea;border-radius:8px;font-weight:bold">${esc(formattedAddress)}</p>
+                <p style="text-align:center;margin:28px 0">
+                  <a href="${esc(`${frontendUrl}/profile`)}" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">View My Location</a>
+                </p>
+              `),
+              text: `Hello ${customerData.name || "there"},\n\n${address.businessName || "Your preferred location"} accepted your request. You can now use this shipping address:\n${formattedAddress}\n\nView your profile: ${frontendUrl}/profile`,
+            });
+          } catch (emailError) {
+            console.error("Preferred-location acceptance email failed:", emailError);
+          }
+        }
+      } else {
+        await customerRef.update({
+          prefLocation: admin.firestore.FieldValue.delete(),
+          prefLocationRejectedAt: admin.firestore.FieldValue.serverTimestamp(),
+          prefLocationAcceptedAt: admin.firestore.FieldValue.delete(),
+        });
+      }
+
+      return res.json({
+        success: true,
+        status: decision === "accept" ? "accepted" : "rejected",
+      });
+    } catch (error) {
+      console.error("Partner customer decision failed:", error);
+      return res
+        .status(500)
+        .json({ message: "Unable to update customer status." });
+    }
+  },
+);
+
 const esc = (s) => String(s ?? "")
   .replace(/&/g, "&amp;")
   .replace(/</g, "&lt;")
@@ -269,6 +415,7 @@ const esc = (s) => String(s ?? "")
 /** True if the user has a saved preferred partner location (non-empty partner id). */
 function userHasPreferredLocation(userData) {
   const pl = userData && userData.prefLocation;
+  if (pl?.status === "pending") return false;
   const id = pl && pl.id;
   if (typeof id === "string" && id.length > 0) return true;
   // Firestore may deserialize document IDs as DocumentReference in some paths
@@ -322,6 +469,7 @@ const {
   sendEmail,
   htmlEmail,
   adminInbox,
+  frontendUrl,
 } = require("../lib/email");
 const {
   formatAddress,
@@ -1056,7 +1204,7 @@ router.post(
               <h2 style="margin:0 0 16px;color:#121212">Your Package Has Arrived!</h2>
               <p>Hello ${recipient.name || "there"},</p>
               <p>A package has been checked in for you at <strong>${vendorName}</strong>.</p>
-              <p>Contact `${vendorName}` during open hours to arrange pickup .</p>
+              <p>Contact ${vendorName} during open hours to arrange pickup.</p>
               ${
                 partnerContactHtml
                   ? `<div style="margin:20px 0;padding:14px;background:#f8f8f8;border-radius:8px"><p style="margin:0 0 8px"><strong>Partner contact</strong></p>${partnerContactHtml}</div>`
