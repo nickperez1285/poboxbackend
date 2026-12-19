@@ -581,6 +581,59 @@ describe("POST /preferred-location", () => {
     expect(mockDocState.get("users/u1").prefLocation).toBeUndefined();
     expect(global.fetch).not.toHaveBeenCalled();
   });
+
+  it("notifies the partner when an accepted customer requests pickup", async () => {
+    mockDocState.set("users/u1", {
+      name: "Alice Rivera",
+      email: "alice@example.com",
+      prefLocation: {
+        id: "p1",
+        status: "accepted",
+      },
+    });
+    mockDocState.set("partners/p1/packageCounts/u1", {
+      count: 2,
+      name: "Alice Rivera",
+    });
+    mockDocState.set("partners/p1", {
+      approved: true,
+      firstName: "Jordan",
+      businessName: "Main Street Shop",
+      email: "partner@example.com",
+    });
+
+    const res = await customerRequest(buildApp())
+      .post("/api/notifications/pickup-request")
+      .send({ partnerId: "p1" });
+
+    expect(res.status).toBe(200);
+    expect(
+      mockDocState.get("partners/p1/packageCounts/u1").pickupRequestStatus,
+    ).toBe("pending");
+    expect(
+      mockDocState.get("users/u1/packageHistory/p1").pickupRequestStatus,
+    ).toBe("pending");
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(payload.to).toBe("partner@example.com");
+    expect(payload.text).toContain("Alice Rivera wants to pick up 2 packages");
+    expect(payload.text).toContain("/partner");
+  });
+
+  it("rejects pickup requests for pending locations", async () => {
+    mockDocState.set("users/u1", {
+      prefLocation: { id: "p1", status: "pending" },
+    });
+    mockDocState.set("partners/p1", { approved: true });
+    mockDocState.set("partners/p1/packageCounts/u1", { count: 1 });
+
+    const res = await customerRequest(buildApp())
+      .post("/api/notifications/pickup-request")
+      .send({ partnerId: "p1" });
+
+    expect(res.status).toBe(403);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /group-email", () => {

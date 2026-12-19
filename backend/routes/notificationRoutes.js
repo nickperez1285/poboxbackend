@@ -274,6 +274,99 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
   }
 });
 
+router.post("/pickup-request", requireAuth, async (req, res) => {
+  const partnerId = String(req.body?.partnerId || "").trim();
+  if (!partnerId) {
+    return res.status(400).json({ message: "A partner location is required." });
+  }
+
+  try {
+    const db = getDb();
+    const customerRef = db.doc(`users/${req.auth.uid}`);
+    const partnerPackageRef = db.doc(
+      `partners/${partnerId}/packageCounts/${req.auth.uid}`,
+    );
+    const customerHistoryRef = db.doc(
+      `users/${req.auth.uid}/packageHistory/${partnerId}`,
+    );
+    const [customerSnap, packageSnap, partnerSnap] = await Promise.all([
+      customerRef.get(),
+      partnerPackageRef.get(),
+      db.doc(`partners/${partnerId}`).get(),
+    ]);
+    if (!customerSnap.exists || !partnerSnap.exists) {
+      return res.status(404).json({ message: "Customer or partner was not found." });
+    }
+
+    const customer = customerSnap.data();
+    const preferred = customer.prefLocation;
+    if (
+      preferred?.id !== partnerId ||
+      (preferred?.status || "accepted") !== "accepted"
+    ) {
+      return res.status(403).json({
+        message: "This location must be your accepted preferred location.",
+      });
+    }
+
+    const packageData = packageSnap.exists ? packageSnap.data() : {};
+    const waitingCount = Math.max(0, Number(packageData.count) || 0);
+    if (waitingCount === 0) {
+      return res.status(409).json({
+        message: "There are no packages waiting for pickup at this location.",
+      });
+    }
+
+    const requestedAt = packageData.pickupRequestedAt;
+    const requestedMillis = requestedAt?.toMillis?.() || 0;
+    if (requestedMillis && Date.now() - requestedMillis < 10 * 60 * 1000) {
+      return res.status(429).json({
+        message: "Your pickup request was already sent to the partner.",
+      });
+    }
+
+    const requestUpdates = {
+      pickupRequestedAt: admin.firestore.FieldValue.serverTimestamp(),
+      pickupRequestStatus: "pending",
+    };
+    await Promise.all([
+      partnerPackageRef.set(requestUpdates, { merge: true }),
+      customerHistoryRef.set(requestUpdates, { merge: true }),
+    ]);
+
+    const partner = partnerSnap.data();
+    const partnerEmail = String(partner.email || "").trim();
+    if (partnerEmail) {
+      const customerName = customer.name || "A customer";
+      const dashboardUrl = `${frontendUrl}/partner`;
+      try {
+        await sendEmail({
+          to: partnerEmail,
+          replyTo: customer.email || adminInbox,
+          subject: `${customerName} is ready to pick up ${waitingCount} package${waitingCount === 1 ? "" : "s"}`,
+          html: htmlEmail(`
+            <h2 style="margin:0 0 16px;color:#121212">Customer Pickup Request</h2>
+            <p>Hello ${esc(partner.firstName || "Partner")},</p>
+            <p><strong>${esc(customerName)}</strong> wants to pick up <strong>${waitingCount}</strong> package${waitingCount === 1 ? "" : "s"} from ${esc(partner.businessName || "your location")}.</p>
+            <p>Please have their package${waitingCount === 1 ? "" : "s"} ready during your listed pickup hours.</p>
+            <p style="text-align:center;margin:28px 0">
+              <a href="${esc(dashboardUrl)}" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">Open Partner Dashboard</a>
+            </p>
+          `),
+          text: `Hello ${partner.firstName || "Partner"},\n\n${customerName} wants to pick up ${waitingCount} package${waitingCount === 1 ? "" : "s"}. Open your partner dashboard: ${dashboardUrl}`,
+        });
+      } catch (emailError) {
+        console.error("Pickup request partner email failed:", emailError);
+      }
+    }
+
+    return res.json({ success: true, waitingCount });
+  } catch (error) {
+    console.error("Pickup request failed:", error);
+    return res.status(500).json({ message: "Unable to notify the partner." });
+  }
+});
+
 router.get(
   "/partner-customers",
   requireAuth,
@@ -1499,6 +1592,8 @@ router.post(
                   partnerName || partnerPackageData.name || "Unknown Partner",
                 totalPickedUp: currentTotalPickedUp + recipient.packageCount,
                 currentWaiting: nextWaiting,
+                pickupRequestedAt: null,
+                pickupRequestStatus: null,
               },
               { merge: true },
             ),
@@ -1515,6 +1610,8 @@ router.post(
                 count: nextWaiting,
                 totalPickedUp: currentTotalPickedUp + recipient.packageCount,
                 lastCheckInEmailAt: null,
+                pickupRequestedAt: null,
+                pickupRequestStatus: null,
                 status: updates.status || effectiveStatus,
                 ...(nextWaiting <= 0 ? { holdForResubscribe: false } : {}),
               },
