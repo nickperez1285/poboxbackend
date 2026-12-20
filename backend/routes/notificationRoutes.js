@@ -285,8 +285,14 @@ router.post("/preferred-location", requireAuth, async (req, res) => {
 
 router.post("/pickup-request", requireAuth, async (req, res) => {
   const partnerId = String(req.body?.partnerId || "").trim();
+  const pickupTime = String(req.body?.pickupTime || "").trim();
   if (!partnerId) {
     return res.status(400).json({ message: "A partner location is required." });
+  }
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(pickupTime)) {
+    return res.status(400).json({
+      message: "Choose a valid pickup time during the partner's operating hours.",
+    });
   }
 
   try {
@@ -319,6 +325,13 @@ router.post("/pickup-request", requireAuth, async (req, res) => {
     }
 
     const packageData = packageSnap.exists ? packageSnap.data() : {};
+    const partner = partnerSnap.data();
+    if (!isPickupTimeWithinHours(pickupTime, partner.storeHours)) {
+      return res.status(400).json({
+        message:
+          "Choose a pickup time within the partner's listed operating hours.",
+      });
+    }
     const waitingCount = Math.max(0, Number(packageData.count) || 0);
     if (waitingCount === 0) {
       return res.status(409).json({
@@ -337,17 +350,18 @@ router.post("/pickup-request", requireAuth, async (req, res) => {
     const requestUpdates = {
       pickupRequestedAt: admin.firestore.FieldValue.serverTimestamp(),
       pickupRequestStatus: "pending",
+      pickupTime,
     };
     await Promise.all([
       partnerPackageRef.set(requestUpdates, { merge: true }),
       customerHistoryRef.set(requestUpdates, { merge: true }),
     ]);
 
-    const partner = partnerSnap.data();
     const partnerEmail = String(partner.email || "").trim();
     if (partnerEmail) {
       const customerName = customer.name || "A customer";
       const dashboardUrl = `${frontendUrl}/partner`;
+      const pickupTimeLabel = formatPickupTime(pickupTime);
       try {
         await sendEmail({
           to: partnerEmail,
@@ -357,12 +371,13 @@ router.post("/pickup-request", requireAuth, async (req, res) => {
             <h2 style="margin:0 0 16px;color:#121212">Customer Pickup Request</h2>
             <p>Hello ${esc(partner.firstName || "Partner")},</p>
             <p><strong>${esc(customerName)}</strong> wants to pick up <strong>${waitingCount}</strong> package${waitingCount === 1 ? "" : "s"} from ${esc(partner.businessName || "your location")}.</p>
+            <p><strong>Planned pickup time:</strong> ${esc(pickupTimeLabel)}</p>
             <p>Please have their package${waitingCount === 1 ? "" : "s"} ready during your listed pickup hours.</p>
             <p style="text-align:center;margin:28px 0">
               <a href="${esc(dashboardUrl)}" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">Open Partner Dashboard</a>
             </p>
           `),
-          text: `Hello ${partner.firstName || "Partner"},\n\n${customerName} wants to pick up ${waitingCount} package${waitingCount === 1 ? "" : "s"}. Open your partner dashboard: ${dashboardUrl}`,
+          text: `Hello ${partner.firstName || "Partner"},\n\n${customerName} wants to pick up ${waitingCount} package${waitingCount === 1 ? "" : "s"} at ${pickupTimeLabel}. Open your partner dashboard: ${dashboardUrl}`,
         });
       } catch (emailError) {
         console.error("Pickup request partner email failed:", emailError);
@@ -536,6 +551,36 @@ const esc = (s) => String(s ?? "")
   .replace(/>/g, "&gt;")
   .replace(/"/g, "&quot;")
   .replace(/'/g, "&#39;");
+
+function isPickupTimeWithinHours(pickupTime, storeHours) {
+  const [hour, minute] = pickupTime.split(":").map(Number);
+  const selected = hour * 60 + minute;
+  const matches = [
+    ...String(storeHours || "").matchAll(
+      /(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\s*[–-]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/gi,
+    ),
+  ];
+  const toMinutes = (rangeHour, rangeMinute, period) =>
+    (Number(rangeHour) % 12) * 60 +
+    Number(rangeMinute || 0) +
+    (String(period).toUpperCase() === "PM" ? 12 * 60 : 0);
+
+  return matches.some((match) => {
+    const start = toMinutes(match[1], match[2], match[3]);
+    let end = toMinutes(match[4], match[5], match[6]);
+    if (end <= start) {
+      end += 1440;
+      return selected >= start || selected + 1440 <= end;
+    }
+    return selected >= start && selected <= end;
+  });
+}
+
+function formatPickupTime(pickupTime) {
+  const [hour, minute] = pickupTime.split(":").map(Number);
+  const period = hour >= 12 ? "PM" : "AM";
+  return `${hour % 12 || 12}:${String(minute).padStart(2, "0")} ${period}`;
+}
 
 /** True if the user has a saved preferred partner location (non-empty partner id). */
 function userHasPreferredLocation(userData) {
@@ -1344,7 +1389,10 @@ router.post(
               <h2 style="margin:0 0 16px;color:#121212">Your Package Has Arrived!</h2>
               <p>Hello ${recipient.name || "there"},</p>
               <p>A package has been checked in for you at <strong>${vendorName}</strong>.</p>
-              <p>Contact ${vendorName} during open hours to arrange pickup.</p>
+              <p>Visit your profile and select the time when you would like to pick up your package. Your selection will notify the partner.</p>
+              <p style="text-align:center;margin:22px 0">
+                <a href="${esc(`${frontendUrl}/profile`)}" style="background:#d4af37;color:#121212;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;font-size:15px">Choose Pickup Time</a>
+              </p>
               ${
                 partnerStoreHours
                   ? `<div style="margin:16px 0;padding:14px;background:#fff8df;border-radius:8px"><p style="margin:0"><strong>Pickup hours:</strong> ${esc(partnerStoreHours)}</p></div>`
@@ -1357,7 +1405,7 @@ router.post(
               }
               <p style="color:#666;font-size:14px">Questions? Just reply to this email and we'll be happy to help.</p>
             `),
-              text: `Hello ${recipient.name || "there"},\n\nA package has been checked in for you at ${vendorName}.\nYou can pick it up at your convenience during open hours.${
+              text: `Hello ${recipient.name || "there"},\n\nA package has been checked in for you at ${vendorName}.\nVisit your profile and select the time when you would like to pick up your package. Your selection will notify the partner:\n${frontendUrl}/profile${
                 partnerStoreHours
                   ? `\n\nPickup hours:\n${partnerStoreHours}`
                   : ""
@@ -1650,6 +1698,7 @@ router.post(
                 currentWaiting: nextWaiting,
                 pickupRequestedAt: null,
                 pickupRequestStatus: null,
+                pickupTime: null,
               },
               { merge: true },
             ),
@@ -1668,6 +1717,7 @@ router.post(
                 lastCheckInEmailAt: null,
                 pickupRequestedAt: null,
                 pickupRequestStatus: null,
+                pickupTime: null,
                 status: updates.status || effectiveStatus,
                 ...(nextWaiting <= 0 ? { holdForResubscribe: false } : {}),
               },

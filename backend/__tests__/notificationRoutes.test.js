@@ -626,11 +626,12 @@ describe("POST /preferred-location", () => {
       firstName: "Jordan",
       businessName: "Main Street Shop",
       email: "partner@example.com",
+      storeHours: "Mon-Fri | 9:00 AM – 5:00 PM",
     });
 
     const res = await customerRequest(buildApp())
       .post("/api/notifications/pickup-request")
-      .send({ partnerId: "p1" });
+      .send({ partnerId: "p1", pickupTime: "10:30" });
 
     expect(res.status).toBe(200);
     expect(
@@ -643,6 +644,7 @@ describe("POST /preferred-location", () => {
     const payload = JSON.parse(global.fetch.mock.calls[0][1].body);
     expect(payload.to).toBe("partner@example.com");
     expect(payload.text).toContain("Alice Rivera wants to pick up 2 packages");
+    expect(payload.text).toContain("10:30 AM");
     expect(payload.text).toContain("/partner");
   });
 
@@ -655,9 +657,27 @@ describe("POST /preferred-location", () => {
 
     const res = await customerRequest(buildApp())
       .post("/api/notifications/pickup-request")
-      .send({ partnerId: "p1" });
+      .send({ partnerId: "p1", pickupTime: "10:30" });
 
     expect(res.status).toBe(403);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects pickup times outside the partner operating hours", async () => {
+    mockDocState.set("users/u1", {
+      prefLocation: { id: "p1", status: "accepted" },
+    });
+    mockDocState.set("partners/p1", {
+      approved: true,
+      storeHours: "Mon-Fri | 9:00 AM – 5:00 PM",
+    });
+    mockDocState.set("partners/p1/packageCounts/u1", { count: 1 });
+
+    const res = await customerRequest(buildApp())
+      .post("/api/notifications/pickup-request")
+      .send({ partnerId: "p1", pickupTime: "20:00" });
+
+    expect(res.status).toBe(400);
     expect(global.fetch).not.toHaveBeenCalled();
   });
 });
@@ -795,12 +815,24 @@ describe("POST /package-check-in", () => {
     expect(emailPayload.text).toContain("Email: partner@example.com");
     expect(emailPayload.text).toContain("Phone: 555-123-4567");
     expect(emailPayload.html).toContain("Pickup hours:");
+    expect(emailPayload.html).toContain("Choose Pickup Time");
+    expect(emailPayload.html).toContain("/profile");
+    expect(emailPayload.html).toContain(
+      "select the time when you would like to pick up your package",
+    );
+    expect(emailPayload.html).not.toContain(
+      "Contact Shop A during open hours to arrange pickup.",
+    );
     expect(emailPayload.html).toContain(
       "Monday-Friday: 9 AM-6 PM; Saturday: 10 AM-2 PM",
     );
     expect(emailPayload.text).toContain(
       "Pickup hours:\nMonday-Friday: 9 AM-6 PM; Saturday: 10 AM-2 PM",
     );
+    expect(emailPayload.text).toContain(
+      "select the time when you would like to pick up your package",
+    );
+    expect(emailPayload.text).toContain("/profile");
     expect(mockDocState.get("users/u1").prefLocation).toEqual({
       id: "p1",
       businessName: "Shop A",
